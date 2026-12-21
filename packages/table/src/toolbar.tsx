@@ -1,6 +1,6 @@
 import type { Table } from "@tanstack/react-table-v8";
 import { useEffect, useState, useRef } from "react";
-import { X, Settings, Undo2, CheckSquare, MoveHorizontal, EyeOff, Search, ChevronsDownUp, ChevronsUpDown } from "lucide-react";
+import { X, Settings, Undo2, CheckSquare, MoveHorizontal, EyeOff, Search, ChevronsDownUp, ChevronsUpDown, RotateCcw } from "lucide-react";
 import type { TableConfig, ExportConfig, ExportableData, StartToolbarPlacement, EndToolbarPlacement } from "./types";
 import { DataTableViewOptions } from "./view-options";
 import { DataTableExport } from "./export";
@@ -54,6 +54,8 @@ interface DataTableToolbarProps<TData extends ExportableData> {
   exportConfig?: ExportConfig<TData>;
   resetColumnSizing?: () => void;
   resetColumnOrder?: () => void;
+  resetTableLayout?: () => void;
+  tableId?: string;
   columnMapping?: Record<string, string>;
   customToolbarContent?: React.ReactNode;
   startToolbarContent?: React.ReactNode;
@@ -93,6 +95,8 @@ export function DataTableToolbar<TData extends ExportableData>({
   exportConfig,
   resetColumnSizing,
   resetColumnOrder,
+  resetTableLayout,
+  tableId,
   columnMapping,
   customToolbarContent,
   startToolbarContent,
@@ -182,15 +186,15 @@ export function DataTableToolbar<TData extends ExportableData>({
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-1 flex-wrap items-center gap-2">
-        <div className="flex items-center gap-2">
+      <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
+        <div className="flex max-w-full flex-wrap items-center gap-2">
           {startToolbarPlacement === 'before-search' && startToolbarContent}
 
           {config.enableSearch && (
-            <div className="relative">
+            <div data-slot="table-search" className="relative">
               <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <input
-                placeholder={config.searchPlaceholder || `Search ${entityName}...`}
+                placeholder={config.searchPlaceholder || (entityName === "export" ? "Search..." : `Search ${entityName}...`)}
                 value={localSearch}
                 onChange={handleSearchChange}
                 className={cn(
@@ -244,7 +248,7 @@ export function DataTableToolbar<TData extends ExportableData>({
         )}
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex max-w-full flex-wrap items-center gap-2">
         {customToolbarContent}
 
         {endToolbarPlacement === 'before-grouping' && endToolbarContent}
@@ -308,8 +312,10 @@ export function DataTableToolbar<TData extends ExportableData>({
             table={table}
             columnMapping={columnMapping}
             size={config.size}
+            tableId={tableId}
             hiddenColumns={hiddenColumns}
             onResetColumnOrder={resetColumnOrder}
+            onResetTableLayout={resetTableLayout}
           />
         )}
 
@@ -332,13 +338,10 @@ export function DataTableToolbar<TData extends ExportableData>({
               <span className="sr-only">Open table settings</span>
             </button>
           </PopoverTrigger>
-          <PopoverContent className="w-60" align="end">
+          <PopoverContent className="w-60" align="end" aria-label="Table settings">
             <div className="grid gap-4">
-              <div className="space-y-2">
-                <h4 className="font-medium leading-none">Table Settings</h4>
-              </div>
-
               <div className="grid gap-2">
+                {config.settingsContent}
                 {config.enableColumnResizing && resetColumnSizing && (
                   <button
                     className={cn(
@@ -353,7 +356,7 @@ export function DataTableToolbar<TData extends ExportableData>({
                     }}
                   >
                     <Undo2 className="mr-2 h-4 w-4" />
-                    Reset Column Sizes
+                    Reset Column Widths
                   </button>
                 )}
                 {resetColumnOrder && (
@@ -371,6 +374,23 @@ export function DataTableToolbar<TData extends ExportableData>({
                   >
                     <MoveHorizontal className="mr-2 h-4 w-4" />
                     Reset Column Order
+                  </button>
+                )}
+                {resetTableLayout && (
+                  <button
+                    className={cn(
+                      "inline-flex items-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
+                      "border border-input bg-background hover:bg-accent hover:text-accent-foreground",
+                      getButtonSizeClass(config.size),
+                      "justify-start w-full"
+                    )}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      resetTableLayout();
+                    }}
+                  >
+                    <RotateCcw className="mr-2 h-4 w-4" />
+                    Reset Table Layout
                   </button>
                 )}
                 {config.enableRowSelection && (

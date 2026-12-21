@@ -227,3 +227,56 @@ it("renders v9 column callbacks and updates pagination through the v9 store", as
   expect(container.textContent).toContain("Employee: Two");
   expect(container.textContent).not.toContain("Employee: One");
 });
+
+describe.each([
+  ["v8", V8DataTable],
+  ["v9", V9DataTable],
+] as const)("DataTable %s opt-in features", (_version, DataTable) => {
+  it("pins the first data column left and keeps Actions last when pinning is on", async () => {
+    const container = await renderTable(
+      <DataTable
+        adapter={createStaticAdapter(ROWS)}
+        columns={COLUMNS}
+        actions={({ row }: { row: TestRow }) => <span>{row.name}</span>}
+        config={{ enablePagination: false, enableToolbar: false, enableColumnPinning: true }}
+      />,
+    );
+
+    const headers = [...container.querySelectorAll('thead [data-slot="table-head"]')];
+    expect(headers[headers.length - 1].getAttribute("data-pinned")).toBe("right");
+    const groupHead = headers.find((th) => th.textContent?.includes("Group"));
+    expect(groupHead?.getAttribute("data-pinned")).toBe("left");
+    expect((groupHead as HTMLElement).style.position).toBe("sticky");
+  });
+
+  it("does not pin anything by default", async () => {
+    const container = await renderTable(
+      <DataTable
+        adapter={createStaticAdapter(ROWS)}
+        columns={COLUMNS}
+        config={{ enablePagination: false, enableToolbar: false }}
+      />,
+    );
+    expect(container.querySelector("[data-pinned]")).toBeNull();
+  });
+
+  it("exposes theme colours as CSS variables and applies getRowClassName", async () => {
+    const container = await renderTable(
+      <DataTable
+        adapter={createStaticAdapter(ROWS)}
+        columns={COLUMNS}
+        getRowClassName={({ row }: { row: TestRow }) => (row.id === "2" ? "late-row" : undefined)}
+        config={{
+          enablePagination: false,
+          enableToolbar: false,
+          theme: { headerBackground: "red", headerForeground: "white" },
+        }}
+      />,
+    );
+
+    const wrapper = container.querySelector("[data-tc-header-theme]") as HTMLElement;
+    expect(wrapper.style.getPropertyValue("--tc-header-bg")).toBe("red");
+    expect(wrapper.style.getPropertyValue("--tc-header-fg")).toBe("white");
+    expect(container.querySelectorAll("tbody tr.late-row")).toHaveLength(1);
+  });
+});

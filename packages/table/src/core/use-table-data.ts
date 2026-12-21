@@ -46,6 +46,7 @@ export interface UseTableDataReturn<T> {
       | Record<string, boolean>
       | ((prev: Record<string, boolean>) => Record<string, boolean>)
   ) => void;
+  resetColumnVisibility: () => void;
   setColumnFilters: (
     value:
       | Array<{ id: string; value: unknown }>
@@ -82,9 +83,24 @@ export function useTableData<T extends Record<string, unknown>>(
     from: string;
     to: string;
   }>("dateRange", { from: "", to: "" });
+  const visibilityStorageKey =
+    config.persistColumnVisibility &&
+    config.columnResizingTableId
+      ? `tablecraft-column-visibility-${config.columnResizingTableId}`
+      : null;
+  const [initialColumnVisibility] = useState<Record<string, boolean>>(() => {
+    const fallback = config.defaultColumnVisibility ?? {};
+    if (!visibilityStorageKey) return fallback;
+    try {
+      const saved = JSON.parse(localStorage.getItem(visibilityStorageKey) ?? "null");
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  });
   const [columnVisibility, setColumnVisibility] = useConditionalState<
     Record<string, boolean>
-  >("columnVisibility", {});
+  >("columnVisibility", initialColumnVisibility, { immediate: Boolean(visibilityStorageKey) });
   const [columnFilters, setColumnFilters] = useConditionalState<
     Array<{ id: string; value: unknown }>
   >("columnFilters", []);
@@ -225,8 +241,8 @@ export function useTableData<T extends Record<string, unknown>>(
     [setPageSize]
   );
   const wrappedSetSearch = useCallback(
-    (v: string | ((prev: string) => string)) => { setSearch(v); },
-    [setSearch]
+    (v: string | ((prev: string) => string)) => { setSearch(v); if (config.resetPageOnFilterChange) setPage(1); },
+    [setSearch, setPage, config.resetPageOnFilterChange]
   );
   const wrappedSetSortBy = useCallback(
     (v: string | ((prev: string) => string)) => { setSortBy(v); },
@@ -237,13 +253,34 @@ export function useTableData<T extends Record<string, unknown>>(
     [setSortOrder]
   );
   const wrappedSetDateRange = useCallback(
-    (v: { from: string; to: string } | ((prev: { from: string; to: string }) => { from: string; to: string })) => { setDateRange(v); },
-    [setDateRange]
+    (v: { from: string; to: string } | ((prev: { from: string; to: string }) => { from: string; to: string })) => { setDateRange(v); if (config.resetPageOnFilterChange) setPage(1); },
+    [setDateRange, setPage, config.resetPageOnFilterChange]
   );
   const wrappedSetColumnVisibility = useCallback(
-    (v: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)) => { setColumnVisibility(v); },
-    [setColumnVisibility]
+    (v: Record<string, boolean> | ((prev: Record<string, boolean>) => Record<string, boolean>)) => {
+      const next = typeof v === "function" ? v(columnVisibility) : v;
+      setColumnVisibility(next);
+      if (!visibilityStorageKey) return;
+      try {
+        localStorage.setItem(visibilityStorageKey, JSON.stringify(next));
+      } catch {
+        // The table still works when storage is unavailable.
+      }
+    },
+    [columnVisibility, setColumnVisibility, visibilityStorageKey]
   );
+  const resetColumnVisibility = useCallback(() => {
+    const fallback = config.defaultColumnVisibility ?? {};
+    setColumnVisibility(fallback);
+    if (!config.columnResizingTableId) return;
+    try {
+      localStorage.removeItem(
+        `tablecraft-column-visibility-${config.columnResizingTableId}`
+      );
+    } catch {
+      // The table still works when storage is unavailable.
+    }
+  }, [setColumnVisibility, config.defaultColumnVisibility, config.columnResizingTableId]);
   const wrappedSetColumnFilters = useCallback(
     (v: Array<{ id: string; value: unknown }> | ((prev: Array<{ id: string; value: unknown }>) => Array<{ id: string; value: unknown }>)) => { setColumnFilters(v); },
     [setColumnFilters]
@@ -270,6 +307,7 @@ export function useTableData<T extends Record<string, unknown>>(
     setSortOrder: wrappedSetSortOrder,
     setDateRange: wrappedSetDateRange,
     setColumnVisibility: wrappedSetColumnVisibility,
+    resetColumnVisibility,
     setColumnFilters: wrappedSetColumnFilters,
   };
 }

@@ -17,6 +17,7 @@ export function createConditionalStateHook(enableUrlState: boolean) {
     key: string,
     defaultValue: T,
     options: {
+      immediate?: boolean;
       serialize?: (value: T) => string;
       deserialize?: (value: string) => T;
     } = {}

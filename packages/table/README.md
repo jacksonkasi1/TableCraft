@@ -200,6 +200,45 @@ const columns = [
 ];
 ```
 
+## Opt-in Options
+
+Everything below is off by default. Turn on only what you need.
+
+```tsx
+<DataTable
+  adapter={adapter}
+  getRowClassName={({ row }) => (row.isLate ? "bg-red-50" : undefined)}
+  exportConfig={{
+    // Export-only column, placed after the first of `after` that is exported
+    companionColumns: [{ key: "gst", label: "GST", after: ["amount"] }],
+    // One table row -> many file rows (e.g. one per stop)
+    expandRows: (rows) => rows.flatMap((r) => r.stops.map((s) => ({ ...r, stop: s.name }))),
+  }}
+  config={{
+    columnResizingTableId: "orders",    // storage key for the options below
+    enableColumnPinning: true,          // pin one column left and one right from the View menu; Actions stays last
+    persistColumnVisibility: true,      // remember hidden columns
+    defaultColumnVisibility: { notes: false },
+    resetPageOnFilterChange: true,      // back to page 1 when search or date changes
+    settingsContent: <MyToggle />,      // your own controls in the settings popover
+    theme: {
+      headerBackground: "var(--primary)",
+      headerForeground: "#fff",
+      rowHoverBackground: "#fce8e6",
+      pinnedBackground: "var(--card)",
+    },
+  }}
+/>
+```
+
+The settings popover has **Reset Column Order**, **Reset Column Widths** and **Reset Table Layout** (order, hidden
+columns and widths together).
+
+`createTableCraftAdapter({ ..., queryParams: { companyId: "123" } })` sends fixed query params with every table and
+metadata request.
+
+Theme colours and pinned columns need `@import "@tablecraft/table/styles.css";`.
+
 ## URL State Sync
 
 Automatic URL synchronization for filters, sorting, and pagination:

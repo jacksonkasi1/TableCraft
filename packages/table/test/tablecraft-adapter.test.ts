@@ -245,3 +245,31 @@ describe('createTableCraftAdapter with axios', () => {
     );
   });
 });
+
+describe('createTableCraftAdapter queryParams', () => {
+  it('adds fixed query params to table and metadata requests', async () => {
+    const urls: string[] = [];
+    const mockFetch = vi.fn().mockImplementation((url: string) => {
+      urls.push(url);
+      const body = url.includes('/_meta')
+        ? { name: 'users', columns: [], capabilities: {}, filters: [] }
+        : { data: [], meta: { total: 0, page: 1, pageSize: 10, totalPages: 0 } };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+
+    const adapter = createTableCraftAdapter({
+      baseUrl: 'https://api.example.com/data',
+      table: 'users',
+      fetch: mockFetch as unknown as typeof fetch,
+      queryParams: { companyId: '123' },
+    });
+
+    await adapter.query({ page: 1, pageSize: 10, search: '', sort: '', sortOrder: 'asc', filters: {}, dateRange: { from: '', to: '' } });
+    await adapter.meta!();
+
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      expect(new URL(url).searchParams.get('companyId')).toBe('123');
+    }
+  });
+});

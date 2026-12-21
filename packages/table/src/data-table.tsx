@@ -6,6 +6,7 @@ import type {
   SortingState,
   ColumnFiltersState,
   VisibilityState,
+  ColumnPinningState,
   ExpandedState,
   GroupingState,
 } from "@tanstack/react-table-v8";
@@ -36,10 +37,95 @@ import { DataTablePagination } from "./pagination";
 import { DataTableToolbar } from "./toolbar";
 import { DataTableResizer } from "./resizer";
 import {
+  applyPinningChange,
+  getPinnedCellProps,
+  isActionsColumnId,
+  isSystemColumnId,
+  orderedVisibleDataIds,
+  pinUserChoice,
+  readUserPins,
+  releaseUserPin,
+  resolveColumnPinning,
+  writeUserPins,
+  type UserPins,
+} from "./utils/column-pinning";
+import {
+  extractDefaultColumnSizes,
   initializeColumnSizes,
   trackColumnResizing,
   cleanupColumnResizing,
 } from "./utils/column-sizing";
+
+const SYSTEM_COLUMN_IDS = new Set(["__expand", "select", "__actions"]);
+
+function getColumnDefId<T>(col: ColumnDef<T, unknown>): string | undefined {
+  if (typeof col.id === "string" && col.id.length > 0) return col.id;
+  const accessorKey = (col as { accessorKey?: unknown }).accessorKey;
+  if (typeof accessorKey === "string" && accessorKey.length > 0) {
+    return accessorKey.replace(/\./g, "_");
+  }
+  return undefined;
+}
+
+function isPendingColumnsOnly(ids: readonly string[]): boolean {
+  return ids.length === 0 || (ids.length === 1 && ids[0] === "__pending");
+}
+
+function reconcileColumnOrder(
+  candidateOrder: readonly string[],
+  dataColumnIds: readonly string[],
+  flags: { hasExpand: boolean; hasSelect: boolean; hasActions: boolean },
+): string[] {
+  const hasRealColumns = !isPendingColumnsOnly(dataColumnIds);
+  const validSet = new Set(dataColumnIds);
+  const seen = new Set<string>();
+  const dataOrder: string[] = [];
+
+  for (const id of candidateOrder) {
+    if (SYSTEM_COLUMN_IDS.has(id) || seen.has(id)) continue;
+    if (hasRealColumns && !validSet.has(id)) continue;
+    seen.add(id);
+    dataOrder.push(id);
+  }
+
+  if (hasRealColumns) {
+    for (const id of dataColumnIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        dataOrder.push(id);
+      }
+    }
+  }
+
+  if (dataOrder.length === 0) {
+    return [];
+  }
+
+  const result: string[] = [];
+  if (flags.hasExpand) result.push("__expand");
+  if (flags.hasSelect) result.push("select");
+  result.push(...dataOrder);
+  if (flags.hasActions) result.push("__actions");
+  return result;
+}
+
+/**
+ * Applies a partial order (e.g. from the View menu, which only lists hideable
+ * accessor columns) to the full current order. Columns that are not part of the
+ * partial order keep their current slots instead of being moved to the end.
+ */
+function applyPartialColumnOrder(
+  currentOrder: string[],
+  partialOrder: string[]
+): string[] {
+  if (currentOrder.length === 0 || partialOrder.length === 0) return partialOrder;
+  const currentSet = new Set(currentOrder);
+  if (!partialOrder.every((id) => currentSet.has(id))) return partialOrder;
+  const partialSet = new Set(partialOrder);
+  if (partialSet.size === currentSet.size) return partialOrder;
+  let next = 0;
+  return currentOrder.map((id) => (partialSet.has(id) ? partialOrder[next++] : id));
+}
 
 /** Validate that an adapter returned exactly the selected row IDs. */
 export function validateSelectedRows<T extends Record<string, unknown>>(
@@ -86,6 +172,7 @@ export function DataTableView<T extends Record<string, unknown>>({
   exportConfig,
   idField = "id" as keyof T,
   onRowClick,
+  getRowClassName,
   hiddenColumns,
   defaultColumnOrder,
   startToolbarContent,
@@ -132,6 +219,7 @@ export function DataTableView<T extends Record<string, unknown>>({
     setSortOrder,
     setDateRange,
     setColumnVisibility: setUrlColumnVisibility,
+    resetColumnVisibility,
   } = useTableData(adapter, tableConfig);
 
   // ─── Auto-columns from metadata ───
@@ -414,47 +502,69 @@ export function DataTableView<T extends Record<string, unknown>>({
   const [columnOrder, setColumnOrder] = useState<string[]>([]);
   const columnOrderRef = useRef<string[]>(columnOrder);
   columnOrderRef.current = columnOrder;
+  const savedColumnOrderRef = useRef<string[] | null>(null);
+  const loadedOrderTableIdRef = useRef<string | null>(null);
+
+  const dataColumnIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const col of resolvedColumns) {
+      const id = getColumnDefId(col);
+      if (id && !SYSTEM_COLUMN_IDS.has(id)) {
+        ids.push(id);
+      }
+    }
+    return ids;
+  }, [resolvedColumns]);
+  const dataColumnIdsRef = useRef<string[]>(dataColumnIds);
+  dataColumnIdsRef.current = dataColumnIds;
+  const dataColumnIdsKey = dataColumnIds.join("\0");
 
   /**
    * Pins system columns to fixed positions regardless of what order is stored or passed:
    * - '__expand' always first (if renderSubRow is provided)
    * - 'select' always second (if row selection is enabled)
    * - '__actions' always last (if actions column is present)
-   * Developer-defined defaultColumnOrder should only list data columns.
+   * Reconciles stale/removed columns and appends newly introduced columns before '__actions'.
    */
-  const normalizeColumnOrder = useCallback((order: string[]): string[] => {
-    const without = order.filter((id) => id !== "select" && id !== "__actions" && id !== "__expand");
-    const result: string[] = [];
-    if (renderSubRow) result.push("__expand");
-    if (tableConfig.enableRowSelection) result.push("select");
-    result.push(...without);
-    if (actions) result.push("__actions");
-    return result;
+  const normalizeColumnOrder = useCallback((order: readonly string[]): string[] => {
+    return reconcileColumnOrder(order, dataColumnIdsRef.current, {
+      hasExpand: Boolean(renderSubRow),
+      hasSelect: Boolean(tableConfig.enableRowSelection),
+      hasActions: Boolean(actions),
+    });
   }, [tableConfig.enableRowSelection, actions, renderSubRow]);
 
-  // Load column order from localStorage; fall back to defaultColumnOrder if no saved order
+  // Load saved column order once per tableId and reconcile whenever columns load/change.
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(`tablecraft-column-order-${tableId}`);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.every((item: unknown) => typeof item === "string")) {
-          setColumnOrder(normalizeColumnOrder(parsed));
-          return;
+    if (loadedOrderTableIdRef.current !== tableId) {
+      loadedOrderTableIdRef.current = tableId;
+      savedColumnOrderRef.current = null;
+      try {
+        const saved = localStorage.getItem(`tablecraft-column-order-${tableId}`);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed) && parsed.every((item: unknown) => typeof item === "string")) {
+            savedColumnOrderRef.current = parsed;
+          }
         }
+      } catch {
+        // ignore invalid saved JSON
       }
-    } catch {
-      // ignore
     }
-    // No saved order — use defaultColumnOrder if provided
-    if (defaultColumnOrder && defaultColumnOrder.length > 0) {
-      setColumnOrder(normalizeColumnOrder(defaultColumnOrder));
+
+    if (isPendingColumnsOnly(dataColumnIdsRef.current)) {
+      return;
     }
-  }, [tableId]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Note: defaultColumnOrder and normalizeColumnOrder are intentionally excluded — read once on mount.
-  // Assumes enableRowSelection and actions are stable for the component's lifetime.
-  // If they change after mount, you must include them (and normalizeColumnOrder) in the
-  // dependencies and re-run setColumnOrder accordingly.
+
+    const base = savedColumnOrderRef.current
+      ?? (defaultColumnOrder && defaultColumnOrder.length > 0 ? defaultColumnOrder : null);
+    const next = base ? normalizeColumnOrder(base) : [];
+    const prev = columnOrderRef.current;
+    if (prev.length !== next.length || prev.some((id, idx) => id !== next[idx])) {
+      columnOrderRef.current = next;
+      setColumnOrder(next);
+    }
+  }, [tableId, dataColumnIdsKey, defaultColumnOrder, normalizeColumnOrder]);
 
   // ─── Sorting state for TanStack ───
   const sorting: SortingState = useMemo(
@@ -604,14 +714,27 @@ export function DataTableView<T extends Record<string, unknown>>({
         typeof updaterOrValue === "function"
           ? updaterOrValue(columnOrderRef.current)
           : updaterOrValue;
-      const newOrder = normalizeColumnOrder(raw);
-      setColumnOrder(newOrder);
+      // An empty current order means "natural order"; expand it so a partial
+      // order from the View menu can be merged slot by slot.
+      const currentOrder =
+        columnOrderRef.current.length > 0
+          ? columnOrderRef.current
+          : normalizeColumnOrder(dataColumnIdsRef.current);
+      const newOrder = normalizeColumnOrder(
+        applyPartialColumnOrder(currentOrder, raw)
+      );
+      savedColumnOrderRef.current = newOrder;
       columnOrderRef.current = newOrder;
+      setColumnOrder(newOrder);
       try {
-        localStorage.setItem(
-          `tablecraft-column-order-${tableId}`,
-          JSON.stringify(newOrder)
-        );
+        if (newOrder.length > 0) {
+          localStorage.setItem(
+            `tablecraft-column-order-${tableId}`,
+            JSON.stringify(newOrder)
+          );
+        } else {
+          localStorage.removeItem(`tablecraft-column-order-${tableId}`);
+        }
       } catch {
         // ignore
       }
@@ -623,20 +746,31 @@ export function DataTableView<T extends Record<string, unknown>>({
   // (hoist to module scope, use useMemo, or use the provided defaultColumnOrder<C>() helper)
   // so resetColumnOrder and downstream children are not recreated every render.
   const resetColumnOrder = useCallback(() => {
-    const base = defaultColumnOrder && defaultColumnOrder.length > 0 ? defaultColumnOrder : [];
-    const resetTo = normalizeColumnOrder(base);
+    savedColumnOrderRef.current = null;
+    const resetTo =
+      defaultColumnOrder && defaultColumnOrder.length > 0
+        ? normalizeColumnOrder(defaultColumnOrder)
+        : [];
+    columnOrderRef.current = resetTo;
     setColumnOrder(resetTo);
     try {
-      if (base.length > 0) {
-        // Persist the defaultColumnOrder as the saved state so it survives reload
-        localStorage.setItem(`tablecraft-column-order-${tableId}`, JSON.stringify(resetTo));
-      } else {
-        localStorage.removeItem(`tablecraft-column-order-${tableId}`);
-      }
+      localStorage.removeItem(`tablecraft-column-order-${tableId}`);
     } catch {
       // ignore
     }
   }, [tableId, defaultColumnOrder, normalizeColumnOrder]);
+
+  const resetColumnWidths = useCallback(() => {
+    const defaults = extractDefaultColumnSizes(resolvedColumns as ColumnDef<T, unknown>[]);
+    resetColumnSizing(defaults);
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
+  }, [resolvedColumns, resetColumnSizing]);
+
+  const resetTableLayout = useCallback(() => {
+    resetColumnOrder();
+    resetColumnVisibility();
+    resetColumnWidths();
+  }, [resetColumnOrder, resetColumnVisibility, resetColumnWidths]);
 
   // ─── Row click handler ───
   const handleRowClick = useCallback(
@@ -720,6 +854,127 @@ export function DataTableView<T extends Record<string, unknown>>({
     [onRowClick]
   );
 
+  // ─── Column pinning (opt-in, chosen from the View menu) ───
+  // One data column left and one right. The checkbox stays first on the left, Actions last on the right.
+  const pinningEnabled = Boolean(tableConfig.enableColumnPinning);
+  const [userPins, setUserPins] = useState<UserPins>(() => (pinningEnabled ? readUserPins(tableId) : {}));
+  const userPinsRef = useRef<UserPins>(userPins);
+  userPinsRef.current = userPins;
+  const pinTableIdRef = useRef(tableId);
+  useEffect(() => {
+    // A different table id (route change without a remount) loads that table's saved pins.
+    if (pinTableIdRef.current === tableId) return;
+    pinTableIdRef.current = tableId;
+    if (pinningEnabled) setUserPins(readUserPins(tableId));
+  }, [tableId, pinningEnabled]);
+
+  // Opt-in colours, exposed as CSS variables that styles.css reads.
+  const theme = tableConfig.theme;
+  const themeVars = useMemo(() => {
+    if (!theme) return undefined;
+    const vars: Record<string, string> = {};
+    if (theme.headerBackground) vars["--tc-header-bg"] = theme.headerBackground;
+    if (theme.headerForeground) vars["--tc-header-fg"] = theme.headerForeground;
+    if (theme.rowHoverBackground) vars["--tc-row-hover"] = theme.rowHoverBackground;
+    if (theme.pinnedBackground) vars["--tc-pinned-bg"] = theme.pinnedBackground;
+    return vars as React.CSSProperties;
+  }, [theme]);
+
+  // Pinning ignores every system column, including a user-defined "actions" column.
+  const pinDataColumnIds = useMemo(
+    () => dataColumnIds.filter((id) => !isSystemColumnId(id)),
+    [dataColumnIds]
+  );
+  const orderedDataIds = useMemo(
+    () => orderedVisibleDataIds(pinDataColumnIds, columnOrder, effectiveColumnVisibility),
+    [pinDataColumnIds, columnOrder, effectiveColumnVisibility]
+  );
+  // The first data column in the table's own order (not the order a user dragged to): a code column styled by the app.
+  const firstDataId = useMemo(() => {
+    const visible = pinDataColumnIds.filter((id) => effectiveColumnVisibility[id] !== false);
+    return defaultColumnOrder?.map(String).find((id) => visible.includes(id)) ?? visible[0];
+  }, [pinDataColumnIds, effectiveColumnVisibility, defaultColumnOrder]);
+
+  // Actions is the `actions` prop or a column the page added (id `__actions` or `actions`): always pinned right and last.
+  const actionsColumnId = useMemo(
+    () =>
+      resolvedColumns.map((col) => col.id).find((id): id is string => typeof id === "string" && isActionsColumnId(id)) ??
+      (actions ? "__actions" : undefined),
+    [resolvedColumns, actions]
+  );
+  const columnPinning = useMemo<ColumnPinningState>(
+    () =>
+      resolveColumnPinning({
+        dataIds: orderedDataIds,
+        user: userPins,
+        hasExpand: Boolean(renderSubRow),
+        hasSelect: Boolean(tableConfig.enableRowSelection),
+        hasActions: Boolean(actions),
+        actionsId: actionsColumnId,
+      }),
+    [orderedDataIds, userPins, renderSubRow, tableConfig.enableRowSelection, actions, actionsColumnId]
+  );
+  // A right data pin nobody chose (the default last column): phones may release it (`data-pin-default`).
+  const defaultRightId = useMemo(() => {
+    const id = columnPinning.right?.find((pinned) => !isSystemColumnId(pinned));
+    return id !== undefined && userPins.right !== id ? id : undefined;
+  }, [columnPinning, userPins]);
+  const columnPinningRef = useRef(columnPinning);
+  columnPinningRef.current = columnPinning;
+
+  const commitUserPins = useCallback(
+    (next: UserPins) => {
+      userPinsRef.current = next;
+      setUserPins(next);
+      writeUserPins(tableId, next);
+    },
+    [tableId]
+  );
+  const handleColumnPinningChange = useCallback(
+    (updaterOrValue: ColumnPinningState | ((prev: ColumnPinningState) => ColumnPinningState)) => {
+      const previous = columnPinningRef.current;
+      const next = typeof updaterOrValue === "function" ? updaterOrValue(previous) : updaterOrValue;
+      commitUserPins(applyPinningChange(previous, next, userPinsRef.current));
+    },
+    [commitUserPins]
+  );
+  const releaseColumnPin = useCallback(
+    (columnId: string) => {
+      const next = releaseUserPin(userPinsRef.current, columnId);
+      if (next.left !== userPinsRef.current.left || next.right !== userPinsRef.current.right) commitUserPins(next);
+    },
+    [commitUserPins]
+  );
+  // Read lazily: `table` is created further down, so reading it here at render start would hit its temporal dead zone.
+  const pinColumn = useCallback(
+    (columnId: string, side: "left" | "right" | false) => {
+      commitUserPins(pinUserChoice(userPinsRef.current, columnPinningRef.current, columnId, side));
+    },
+    [commitUserPins]
+  );
+  const getPinnedSide = useCallback(
+    (columnId: string): "left" | "right" | false =>
+      columnPinningRef.current.left?.includes(columnId)
+        ? "left"
+        : columnPinningRef.current.right?.includes(columnId)
+          ? "right"
+          : false,
+    []
+  );
+  const pinSizeOf = (columnId: string) => {
+    const column = table.getColumn(columnId);
+    return column && column.getIsVisible() ? column.getSize() : undefined;
+  };
+  const pinProps = (column: { id: string }) =>
+    getPinnedCellProps(column, {
+      enabled: pinningEnabled,
+      pinning: columnPinning,
+      sizeOf: pinSizeOf,
+      firstDataId,
+      defaultRightId,
+      actionsSize: pinningEnabled && actionsColumnId ? (table.getColumn(actionsColumnId)?.getSize() ?? 48) : undefined,
+    });
+
   // ─── Table instance ───
   const tableOptions = useMemo(
     () => ({
@@ -735,10 +990,16 @@ export function DataTableView<T extends Record<string, unknown>>({
         columnOrder,
         expanded,
         grouping,
+        ...(pinningEnabled ? { columnPinning } : {}),
       },
       meta: {
         isLoadingColumns: isLoadingMeta,
+        releaseColumnPin: pinningEnabled ? releaseColumnPin : undefined,
+        pinColumn: pinningEnabled ? pinColumn : undefined,
+        getPinnedSide: pinningEnabled ? getPinnedSide : undefined,
       },
+      enableColumnPinning: pinningEnabled,
+      onColumnPinningChange: handleColumnPinningChange,
       columnResizeMode: "onChange" as ColumnResizeMode,
       onColumnSizingChange: handleColumnSizingChange,
       onColumnOrderChange: handleColumnOrderChange,
@@ -804,6 +1065,12 @@ export function DataTableView<T extends Record<string, unknown>>({
       getSubRows,
       grouping,
       setGrouping,
+      pinningEnabled,
+      columnPinning,
+      releaseColumnPin,
+      pinColumn,
+      getPinnedSide,
+      handleColumnPinningChange,
     ]
   );
 
@@ -837,6 +1104,11 @@ export function DataTableView<T extends Record<string, unknown>>({
 
   // ─── Skeleton headers (for preserving column widths during loading) ───
   const skeletonHeaders = table.getHeaderGroups()[0]?.headers ?? [];
+
+  const hasDataHeaders = skeletonHeaders.some(
+    ({ column }) => !["select", "__expand", "__actions"].includes(column.id)
+  );
+  const isTableLoading = isLoading || (isLoadingMeta && !hasDataHeaders);
 
   // ─── Render toolbar content ───
   const selectedRows = useMemo(
@@ -1144,11 +1416,10 @@ export function DataTableView<T extends Record<string, unknown>>({
           getAllItems={getAllItems as () => ExportableData[]}
           config={effectiveConfig}
           exportConfig={exportConfig as unknown as ExportConfig<ExportableData>}
-          resetColumnSizing={() => {
-            resetColumnSizing();
-            setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
-          }}
+          resetColumnSizing={resetColumnWidths}
           resetColumnOrder={resetColumnOrder}
+          resetTableLayout={resetTableLayout}
+          tableId={tableId}
           customToolbarContent={customToolbar}
           startToolbarContent={resolvedStartToolbarContent}
           startToolbarPlacement={startToolbarPlacement}
@@ -1167,6 +1438,9 @@ export function DataTableView<T extends Record<string, unknown>>({
           "overflow-y-auto",
           !tableConfig.removeOuterBorder && "rounded-md border"
         )}
+        style={themeVars}
+        data-tc-header-theme={tableConfig.theme?.headerBackground || tableConfig.theme?.headerForeground ? "" : undefined}
+        data-tc-row-hover={tableConfig.theme?.rowHoverBackground ? "" : undefined}
         aria-label="Data table"
         onKeyDown={
           tableConfig.enableKeyboardNavigation ? handleKeyDown : undefined
@@ -1175,6 +1449,7 @@ export function DataTableView<T extends Record<string, unknown>>({
         <div data-slot="table-container" className="relative w-full overflow-x-auto">
           <table
             data-slot="table"
+            aria-busy={isTableLoading}
             className={cn(
               "w-full caption-bottom text-sm",
               tableConfig.enableColumnResizing && "resizable-table"
@@ -1190,9 +1465,12 @@ export function DataTableView<T extends Record<string, unknown>>({
                     tableConfig.removeOuterBorder && "bg-muted/50"
                   )}
                 >
-                  {headerGroup.headers.map((header) => (
+                  {headerGroup.headers.map((header) => {
+                    const pin = pinProps(header.column);
+                    return (
                     <th
                       key={header.id}
+                      {...pin.attrs}
                       data-slot="table-head"
                       colSpan={header.colSpan}
                       scope="col"
@@ -1202,7 +1480,7 @@ export function DataTableView<T extends Record<string, unknown>>({
                           ? "px-2"
                           : "px-4"
                       )}
-                      style={{ width: header.getSize() }}
+                      style={{ ...pin.style, width: header.getSize() }}
                       data-column-resizing={header.column.getIsResizing() ? "true" : undefined}
                     >
                       {header.isPlaceholder
@@ -1216,33 +1494,43 @@ export function DataTableView<T extends Record<string, unknown>>({
                           <DataTableResizer header={header} table={table} />
                         )}
                     </th>
-                  ))}
+                    );
+                  })}
                   {renderResizePlaceholderCell("th")}
                 </tr>
               ))}
             </thead>
 
             <tbody data-slot="table-body" className="[&>tr:last-child]:border-0">
-              {isLoading ? (
+              {isTableLoading ? (
                 Array.from({ length: pageSize }).map((_, i) => (
                   <tr
                     key={`loading-${i}`}
                     data-slot="table-row"
                     className="hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors"
                   >
-                    {skeletonHeaders.map((header) => (
+                    {!hasDataHeaders ? (
+                      <td colSpan={Math.max(1, skeletonHeaders.length)} className="p-2">
+                        <div className="grid grid-cols-4 gap-4">
+                          {[0, 1, 2, 3].map((column) => (
+                            <div key={column} data-slot="table-skeleton" aria-hidden="true" />
+                          ))}
+                        </div>
+                      </td>
+                    ) : skeletonHeaders.map((header) => (
                       <td
                         key={`skeleton-${i}-${header.id}`}
                         data-slot="table-cell"
+                        {...pinProps(header.column).attrs}
                         className={cn(
                           "align-middle whitespace-nowrap text-left",
                           header.column.id === "select" || header.column.id === "__expand"
                             ? "px-2 py-2"
                             : "px-4 py-2"
                         )}
-                        style={{ width: header.getSize() }}
+                        style={{ ...pinProps(header.column).style, width: header.getSize() }}
                       >
-                        <div className="h-6 w-full animate-pulse rounded bg-muted" />
+                        <div data-slot="table-skeleton" aria-hidden="true" />
                       </td>
                     ))}
                     {renderResizePlaceholderCell("td")}
@@ -1285,7 +1573,10 @@ export function DataTableView<T extends Record<string, unknown>>({
                           isGroupRow
                             ? "hover:bg-muted/60 cursor-pointer"
                             : "hover:bg-muted/50 data-[state=selected]:bg-muted",
-                          onRowClick && !isGroupRow ? "cursor-pointer" : undefined
+                          onRowClick && !isGroupRow ? "cursor-pointer" : undefined,
+                          !isGroupRow
+                            ? getRowClassName?.({ row: row.original, index: rowIndex, rows: data })
+                            : undefined,
                         )}
                         onClick={(event) => {
                           if (isGroupRow) {
@@ -1313,6 +1604,7 @@ export function DataTableView<T extends Record<string, unknown>>({
 
                           const isFirstDataCell =
                             cell.id === firstDataCellId || cell.id === firstLeafDataCellId;
+                          const pin = pinProps(cell.column);
 
                           // \u2500\u2500 Group rows \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
                           if (isGroupRow) {
@@ -1322,7 +1614,8 @@ export function DataTableView<T extends Record<string, unknown>>({
                                 <td
                                   key={cell.id}
                                   data-slot="table-cell"
-                                  style={{ width: cell.column.getSize() }}
+                                  {...pin.attrs}
+ style={{ ...pin.style, width: cell.column.getSize() }}
                                 />
                               );
                             }
@@ -1352,7 +1645,9 @@ export function DataTableView<T extends Record<string, unknown>>({
                                   key={cell.id}
                                   data-slot="table-cell"
                                   className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
+                                  {...pin.attrs}
                                   style={{
+                                    ...pin.style,
                                     width: cell.column.getSize(),
                                     paddingLeft: `${16 + row.depth * 20}px`,
                                   }}
@@ -1381,7 +1676,8 @@ export function DataTableView<T extends Record<string, unknown>>({
                                     "align-middle whitespace-nowrap text-left",
                                     isSystemCol ? "px-2 py-2" : "px-4 py-2 truncate max-w-0"
                                   )}
-                                  style={{ width: cell.column.getSize() }}
+                                  {...pin.attrs}
+ style={{ ...pin.style, width: cell.column.getSize() }}
                                 >
                                   {flexRender(
                                     cell.column.columnDef.aggregatedCell ?? cell.column.columnDef.cell,
@@ -1404,7 +1700,9 @@ export function DataTableView<T extends Record<string, unknown>>({
                                       ? "w-12 px-2 py-2"
                                       : "px-4 py-2 truncate max-w-0"
                                 )}
-                                style={{ width: cell.column.getSize() }}
+                                {...pin.attrs}
+ style={{ ...pin.style, width: cell.column.getSize() }}
+                                data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
                                 onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
                               >
                                 {flexRender(cell.column.columnDef.cell, cell.getContext())}
@@ -1419,7 +1717,8 @@ export function DataTableView<T extends Record<string, unknown>>({
                               <td
                                 key={cell.id}
                                 data-slot="table-cell"
-                                style={{ width: cell.column.getSize() }}
+                                {...pin.attrs}
+ style={{ ...pin.style, width: cell.column.getSize() }}
                               />
                             );
                           }
@@ -1431,7 +1730,9 @@ export function DataTableView<T extends Record<string, unknown>>({
                                 key={cell.id}
                                 data-slot="table-cell"
                                 className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
+                                {...pin.attrs}
                                 style={{
+                                  ...pin.style,
                                   width: cell.column.getSize(),
                                   paddingLeft: `${16 + row.depth * 20}px`,
                                 }}
@@ -1456,13 +1757,16 @@ export function DataTableView<T extends Record<string, unknown>>({
                                     ? "w-12 px-2 py-2"
                                     : "px-4 py-2 truncate max-w-0"
                               )}
+                              {...pin.attrs}
                               style={{
+                                ...pin.style,
                                 width: cell.column.getSize(),
                                 // Depth indent only on the first data cell of nested leaf rows
                                 paddingLeft: isFirstDataCell && row.depth > 0
                                   ? `${16 + row.depth * 20}px`
                                   : undefined,
                               }}
+                              data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
                               onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
                             >
                               {flexRender(cell.column.columnDef.cell, cell.getContext())}

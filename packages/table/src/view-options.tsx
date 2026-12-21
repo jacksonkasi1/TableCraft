@@ -7,8 +7,9 @@ import type { Table, Column } from "@tanstack/react-table-v8";
 import { useCallback, useState } from "react";
 
 // ** import utils
-import { Check, GripVertical, Settings2, RotateCcw } from "lucide-react";
+import { Check, GripVertical, Pin, Settings2, RotateCcw } from "lucide-react";
 import { cn } from "./utils/cn";
+import { isActionsColumnId } from "./utils/column-pinning";
 
 // ** import components
 import {
@@ -45,6 +46,65 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { restrictToVerticalAxis, restrictToParentElement } from "@dnd-kit/modifiers";
 
+// ─── Pin menu (one left and one right column, see utils/column-pinning) ───
+
+function PinMenu({
+  pinned,
+  onPin,
+  label,
+}: {
+  pinned: "left" | "right" | false;
+  onPin: (side: "left" | "right" | false) => void;
+  label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const choose = (position: "left" | "right" | false) => {
+    onPin(position);
+    setOpen(false);
+  };
+  const optionClass =
+    "flex w-full items-center rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none";
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          data-pin-button
+          data-pinned={pinned || undefined}
+          aria-label={pinned ? `${label}: pinned ${pinned}` : `Pin ${label}`}
+          className="flex shrink-0 items-center gap-1 rounded-md p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          // Keep the click on the pin from toggling the column's visibility
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Pin className={cn("h-4 w-4", pinned && "fill-current text-primary")} />
+          {pinned ? (
+            <span
+              data-pin-tag
+              className="rounded-full bg-primary/10 px-1.5 text-[10px] font-medium leading-4 text-primary"
+            >
+              {pinned === "left" ? "Left" : "Right"}
+            </span>
+          ) : null}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-32 p-1" onClick={(e) => e.stopPropagation()}>
+        <button type="button" className={optionClass} onClick={() => choose("left")}>
+          Pin left
+        </button>
+        <button type="button" className={optionClass} onClick={() => choose("right")}>
+          Pin right
+        </button>
+        {pinned ? (
+          <button type="button" className={optionClass} onClick={() => choose(false)}>
+            Unpin
+          </button>
+        ) : null}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 // ─── Sortable item ───────────────────────────────────────────────────────────
 
 function SortableColumnItem<TData>({
@@ -52,11 +112,16 @@ function SortableColumnItem<TData>({
   getColumnLabel,
   onToggle,
   isActive,
+  pinned,
+  onPin,
 }: {
   column: Column<TData, unknown>;
   getColumnLabel: (column: Column<TData, unknown>) => string;
   onToggle: (id: string) => void;
   isActive: boolean;
+  /** Set when the column can be pinned. */
+  pinned?: "left" | "right" | false;
+  onPin?: (columnId: string, side: "left" | "right" | false) => void;
 }) {
   const {
     attributes,
@@ -106,9 +171,13 @@ function SortableColumnItem<TData>({
         {getColumnLabel(column)}
       </span>
 
+      {onPin && pinned !== undefined ? (
+        <PinMenu pinned={pinned} onPin={(side) => onPin(column.id, side)} label={getColumnLabel(column)} />
+      ) : null}
+
       <Check
         className={cn(
-          "ml-auto h-4 w-4 shrink-0",
+          "h-4 w-4 shrink-0",
           column.getIsVisible() ? "opacity-100" : "opacity-0"
         )}
       />
@@ -128,6 +197,8 @@ interface DataTableViewOptionsProps<TData> {
   hiddenColumns?: string[];
   /** Override the reset-column-order handler (e.g. to reset to a defaultColumnOrder). */
   onResetColumnOrder?: () => void;
+  /** When provided, shows "Reset Table Layout" (order, visibility and widths). */
+  onResetTableLayout?: () => void;
 }
 
 export function DataTableViewOptions<TData>({
@@ -137,8 +208,11 @@ export function DataTableViewOptions<TData>({
   tableId,
   hiddenColumns,
   onResetColumnOrder,
+  onResetTableLayout,
 }: DataTableViewOptionsProps<TData>) {
   const isLoading = table.options.meta?.isLoadingColumns ?? false;
+  const pinColumn = table.options.meta?.pinColumn;
+  const getPinnedSide = table.options.meta?.getPinnedSide;
 
   const storageKey = tableId
     ? `${COLUMN_ORDER_STORAGE_KEY}-${tableId}`
@@ -212,6 +286,8 @@ export function DataTableViewOptions<TData>({
   const handleVisibilityToggle = useCallback(
     (columnId: string) => {
       const vis = table.getState().columnVisibility;
+      // Hiding a pinned column returns that pin slot to its default.
+      if (vis[columnId] !== false) table.options.meta?.releaseColumnPin?.(columnId);
       table.setColumnVisibility({
         ...vis,
         [columnId]: vis[columnId] === false ? true : false,
@@ -271,7 +347,7 @@ export function DataTableViewOptions<TData>({
         </button>
       </PopoverTrigger>
 
-      <PopoverContent align="end" className="w-[220px] p-0">
+      <PopoverContent align="end" className="w-[260px] p-0">
         <Command>
           <CommandInput placeholder="Search columns..." />
           <CommandList>
@@ -307,6 +383,12 @@ export function DataTableViewOptions<TData>({
                           getColumnLabel={getColumnLabel}
                           onToggle={handleVisibilityToggle}
                           isActive={activeId === column.id}
+                          pinned={
+                            pinColumn && column.getCanPin() && !isActionsColumnId(column.id)
+                              ? (getPinnedSide?.(column.id) ?? false)
+                              : undefined
+                          }
+                          onPin={pinColumn}
                         />
                       ))}
                     </SortableContext>
@@ -325,6 +407,15 @@ export function DataTableViewOptions<TData>({
                 <RotateCcw className="mr-2 h-4 w-4" />
                 Reset Column Order
               </CommandItem>
+              {onResetTableLayout && (
+                <CommandItem
+                  onSelect={onResetTableLayout}
+                  className="justify-center text-center cursor-pointer"
+                >
+                  <RotateCcw className="mr-2 h-4 w-4" />
+                  Reset Table Layout
+                </CommandItem>
+              )}
             </CommandGroup>
           </CommandList>
         </Command>
