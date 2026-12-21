@@ -266,7 +266,7 @@ input[type="week"] {
    Theme (opt-in via `config.theme`) and pinned columns
    ──────────────────────────────────────────────────────────────────────────── */
 
-[data-tc-header-theme] [data-slot="table-header"] [data-slot="table-head"] {
+[data-tc-header-theme] [data-slot="table-header"] th {
   background-color: var(--tc-header-bg, transparent);
   color: var(--tc-header-fg, inherit);
 }

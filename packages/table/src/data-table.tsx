@@ -857,7 +857,16 @@ export function DataTableView<T extends Record<string, unknown>>({
   // ─── Column pinning (opt-in, chosen from the View menu) ───
   // One data column left and one right. The checkbox stays first on the left, Actions last on the right.
   const pinningEnabled = Boolean(tableConfig.enableColumnPinning);
-  const [userPins, setUserPins] = useState<UserPins>(() => (pinningEnabled ? readUserPins(tableId) : {}));
+  const defaultPins = tableConfig.defaultPins;
+  const defaultPinsKey = JSON.stringify(defaultPins ?? {});
+  const defaultPinsRef = useRef(defaultPins);
+  defaultPinsRef.current = defaultPins;
+  // Saved choices win over the configured starting pins.
+  const readPins = useCallback(
+    (id: string): UserPins => ({ ...(defaultPins ?? {}), ...readUserPins(id) }),
+    [defaultPinsKey]
+  );
+  const [userPins, setUserPins] = useState<UserPins>(() => (pinningEnabled ? readPins(tableId) : {}));
   const userPinsRef = useRef<UserPins>(userPins);
   userPinsRef.current = userPins;
   const pinTableIdRef = useRef(tableId);
@@ -865,7 +874,7 @@ export function DataTableView<T extends Record<string, unknown>>({
     // A different table id (route change without a remount) loads that table's saved pins.
     if (pinTableIdRef.current === tableId) return;
     pinTableIdRef.current = tableId;
-    if (pinningEnabled) setUserPins(readUserPins(tableId));
+    if (pinningEnabled) setUserPins(readPins(tableId));
   }, [tableId, pinningEnabled]);
 
   // Opt-in colours, exposed as CSS variables that styles.css reads.
@@ -911,8 +920,19 @@ export function DataTableView<T extends Record<string, unknown>>({
         hasSelect: Boolean(tableConfig.enableRowSelection),
         hasActions: Boolean(actions),
         actionsId: actionsColumnId,
+        pinSelect: tableConfig.pinSelectColumn ?? true,
+        pinActions: tableConfig.pinActionsColumn ?? true,
       }),
-    [orderedDataIds, userPins, renderSubRow, tableConfig.enableRowSelection, actions, actionsColumnId]
+    [
+      orderedDataIds,
+      userPins,
+      renderSubRow,
+      tableConfig.enableRowSelection,
+      actions,
+      actionsColumnId,
+      tableConfig.pinSelectColumn,
+      tableConfig.pinActionsColumn,
+    ]
   );
   // A right data pin nobody chose (the default last column): phones may release it (`data-pin-default`).
   const defaultRightId = useMemo(() => {
@@ -941,6 +961,13 @@ export function DataTableView<T extends Record<string, unknown>>({
   const releaseColumnPin = useCallback(
     (columnId: string) => {
       const next = releaseUserPin(userPinsRef.current, columnId);
+      // The freed slot goes back to the configured starting pin, if any.
+      for (const side of ["left", "right"] as const) {
+        const configured = defaultPinsRef.current;
+        if (!(side in next) && configured && side in configured && configured[side] !== columnId) {
+          next[side] = configured[side];
+        }
+      }
       if (next.left !== userPinsRef.current.left || next.right !== userPinsRef.current.right) commitUserPins(next);
     },
     [commitUserPins]

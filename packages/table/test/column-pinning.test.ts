@@ -327,3 +327,17 @@ describe("pinUserChoice (View menu)", () => {
     expect(pinUserChoice({}, current, "code", false)).toEqual({ left: null });
   });
 });
+
+describe("pinSelect / pinActions options", () => {
+  const base = { dataIds: DATA, hasSelect: true, hasActions: true };
+  test("Actions and the checkbox can be left unpinned", () => {
+    expect(resolveColumnPinning({ ...base, user: { left: null }, pinSelect: false, pinActions: false })).toEqual({
+      left: [],
+      right: [],
+    });
+  });
+  test("a data pin still pins the checkbox / Actions so they stay first / last", () => {
+    expect(resolveColumnPinning({ ...base, user: { left: "status", right: "region" }, pinSelect: false, pinActions: false }))
+      .toEqual({ left: ["select", "status"], right: ["region", "__actions"] });
+  });
+});

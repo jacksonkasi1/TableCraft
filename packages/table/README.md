@@ -217,6 +217,9 @@ Everything below is off by default. Turn on only what you need.
   config={{
     columnResizingTableId: "orders",    // storage key for the options below
     enableColumnPinning: true,          // pin one column left and one right from the View menu; Actions stays last
+    pinSelectColumn: true,              // keep the checkbox pinned left (default true)
+    pinActionsColumn: true,             // keep Actions pinned right (default true)
+    defaultPins: { left: null },        // starting pins: a column id, or null for none
     persistColumnVisibility: true,      // remember hidden columns
     defaultColumnVisibility: { notes: false },
     resetPageOnFilterChange: true,      // back to page 1 when search or date changes

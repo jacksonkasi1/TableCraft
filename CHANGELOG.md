@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `@tablecraft/table`: opt-in column pinning from the View menu (`enableColumnPinning`): one data column left, one
   right, the checkbox first and Actions last, saved per table. Works with TanStack Table v8 and v9.
+  `pinSelectColumn`, `pinActionsColumn` and `defaultPins` control what is pinned by default.
 - `@tablecraft/table`: `config.theme` for header, row hover and pinned cell colours (CSS variables in `styles.css`).
 - `@tablecraft/table`: `persistColumnVisibility`, `defaultColumnVisibility`, `resetPageOnFilterChange`,
   `settingsContent`, `getRowClassName`, and **Reset Table Layout** / **Reset Column Widths** in the settings popover.

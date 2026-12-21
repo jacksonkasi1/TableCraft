@@ -89,6 +89,8 @@ export function resolveColumnPinning({
   hasSelect = false,
   hasActions = false,
   actionsId,
+  pinSelect = true,
+  pinActions = true,
 }: {
   dataIds: readonly string[];
   user: UserPins;
@@ -97,6 +99,10 @@ export function resolveColumnPinning({
   hasActions?: boolean;
   /** The id of the Actions column when the page added it as a column (`__actions` or `actions`). Implies `hasActions`. */
   actionsId?: string;
+  /** Keep the expand and selection columns pinned on the left. Default `true`. */
+  pinSelect?: boolean;
+  /** Keep Actions pinned on the right. Default `true`. A right data pin still pins Actions so it stays last. */
+  pinActions?: boolean;
 }): { left: string[]; right: string[] } {
   const present = (id: string | null | undefined): id is string => typeof id === "string" && dataIds.includes(id);
   const leftChoice = user.left;
@@ -106,9 +112,16 @@ export function resolveColumnPinning({
   let right: string | undefined;
   if (present(user.right)) right = user.right !== left ? user.right : undefined;
   else if (user.right !== null && !(hasActions || actionsId)) right = [...dataIds].reverse().find((id) => id !== left);
+  const actionsPinned = Boolean(hasActions || actionsId) && (pinActions || right !== undefined);
+  // The checkbox stays first, so a left data pin pins it too.
+  const selectPinned = pinSelect || left !== undefined;
   return {
-    left: [...(hasExpand ? [PIN_EXPAND_ID] : []), ...(hasSelect ? [PIN_SELECT_ID] : []), ...(left ? [left] : [])],
-    right: [...(right ? [right] : []), ...(hasActions || actionsId ? [actionsId ?? PIN_ACTIONS_ID] : [])],
+    left: [
+      ...(hasExpand && selectPinned ? [PIN_EXPAND_ID] : []),
+      ...(hasSelect && selectPinned ? [PIN_SELECT_ID] : []),
+      ...(left ? [left] : []),
+    ],
+    right: [...(right ? [right] : []), ...(actionsPinned ? [actionsId ?? PIN_ACTIONS_ID] : [])],
   };
 }
 

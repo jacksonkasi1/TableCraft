@@ -238,6 +238,16 @@ export interface TableConfig {
    * (`columnResizingTableId`) in localStorage. Default: first data column left, nothing on the right.
    */
   enableColumnPinning?: boolean;
+  /** With pinning on: keep the checkbox (and expand) column pinned left. Default `true`. */
+  pinSelectColumn?: boolean;
+  /** With pinning on: keep Actions pinned right. Default `true`. */
+  pinActionsColumn?: boolean;
+  /**
+   * With pinning on: the starting pins before the user picks any. A column id, or `null` for nothing.
+   * Default: first data column left, nothing on the right (the last data column when there is no Actions).
+   * @example { left: null, right: null } // start with no data column pinned
+   */
+  defaultPins?: { left?: string | null; right?: string | null };
   /** Initial View choices when there is no saved or linked selection. */
   defaultColumnVisibility?: Record<string, boolean>;
   /** Opt-in: go back to page 1 when the search text or date range changes */
