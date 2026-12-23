@@ -249,6 +249,60 @@ describe.each([
     expect((groupHead as HTMLElement).style.position).toBe("sticky");
   });
 
+  it("pins an accessorFn column without an id by its header string", async () => {
+    localStorage.clear();
+    const container = await renderTable(
+      <DataTable
+        adapter={createStaticAdapter(ROWS)}
+        columns={[
+          { accessorFn: (row: TestRow) => row.name, header: "Full name" },
+        ] satisfies ColumnDef<TestRow>[]}
+        config={{
+          enablePagination: false,
+          enableToolbar: false,
+          enableColumnPinning: true,
+          defaultPins: { left: "Full name" },
+        }}
+      />,
+    );
+
+    const headers = [...container.querySelectorAll('thead [data-slot="table-head"]')];
+    const fullNameHead = headers.find((th) => th.textContent?.includes("Full name"));
+    expect(fullNameHead?.getAttribute("data-pinned")).toBe("left");
+  });
+
+  it("reloads persisted column visibility when columnResizingTableId changes", async () => {
+    localStorage.clear();
+    localStorage.setItem("tablecraft-column-visibility-table-a", JSON.stringify({ name: false }));
+    const headerText = (container: HTMLElement) =>
+      [...container.querySelectorAll('thead [data-slot="table-head"]')]
+        .map((th) => th.textContent)
+        .join("|");
+    const tree = (tableId: string) => (
+      <DataTable
+        adapter={createStaticAdapter(ROWS)}
+        columns={COLUMNS}
+        config={{
+          enablePagination: false,
+          enableToolbar: false,
+          enableUrlState: false,
+          persistColumnVisibility: true,
+          columnResizingTableId: tableId,
+        }}
+      />
+    );
+
+    const container = await renderTable(tree("table-a"));
+    expect(headerText(container)).not.toContain("Name");
+
+    await act(async () => {
+      root?.render(tree("table-b"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(headerText(container)).toContain("Name");
+    localStorage.clear();
+  });
+
   it("does not pin anything by default", async () => {
     const container = await renderTable(
       <DataTable

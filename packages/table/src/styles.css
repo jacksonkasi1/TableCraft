@@ -276,6 +276,12 @@ input[type="week"] {
   color: inherit;
 }
 
+/* Header buttons (sort menu) get a light tint of the header text colour, never the default white accent. */
+[data-tc-header-theme] [data-slot="table-header"] button:is(:hover, [data-state="open"]) {
+  background-color: var(--tc-header-hover, color-mix(in srgb, currentColor 18%, transparent));
+  color: inherit;
+}
+
 @media (hover: hover) {
   [data-tc-row-hover] [data-slot="table-body"] > [data-slot="table-row"]:hover {
     background-color: var(--tc-row-hover);
@@ -297,6 +303,29 @@ input[type="week"] {
   [data-slot="table-body"] > [data-slot="table-row"]:hover > [data-pinned] {
     background-color: var(--tc-row-hover, var(--muted, #f4f4f5));
   }
+}
+
+/* A row coloured by getRowClassName: pinned cells take the row colour too. */
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned] {
+  background-color: inherit;
+}
+
+/* The row colour can be missing or translucent: paint it over an opaque base. */
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before,
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before {
+  background-color: var(--tc-pinned-bg, var(--background, #fff));
+}
+
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+  background-color: inherit;
 }
 
 [data-slot="table-body"] > [data-slot="table-row"][data-state="selected"] > [data-pinned] {

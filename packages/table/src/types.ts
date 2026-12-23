@@ -186,6 +186,8 @@ export interface TableTheme {
   headerBackground?: string;
   /** Header text and icon colour. */
   headerForeground?: string;
+  /** Header button (sort menu) background on hover. Default: a light tint of the header text colour. */
+  headerHoverBackground?: string;
   /** Body row background on hover. */
   rowHoverBackground?: string;
   /** Background of pinned body cells (they must be opaque while the table scrolls). Default: `var(--background)`. */

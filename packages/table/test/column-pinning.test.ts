@@ -341,3 +341,25 @@ describe("pinSelect / pinActions options", () => {
       .toEqual({ left: ["select", "status"], right: ["region", "__actions"] });
   });
 });
+
+describe("Actions pin from the View menu", () => {
+  const base = { dataIds: DATA, hasSelect: true, hasActions: true };
+  const current = { left: ["select", "code"], right: ["__actions"] };
+  test("unpin Actions saves the choice and Actions is no longer pinned", () => {
+    const user = pinUserChoice({}, current, "__actions", false);
+    expect(user).toEqual({ actions: false });
+    expect(resolveColumnPinning({ ...base, user }).right).toEqual([]);
+  });
+  test("unpinning Actions also frees a right data pin, so nothing stays pinned right", () => {
+    const user = pinUserChoice({ right: "region" }, { left: ["select"], right: ["region", "__actions"] }, "__actions", false);
+    expect(resolveColumnPinning({ ...base, user }).right).toEqual([]);
+  });
+  test("pin Actions back on the right", () => {
+    expect(pinUserChoice({ actions: false }, current, "__actions", "right")).toEqual({ actions: true });
+  });
+  test("the Actions choice is saved and read back", () => {
+    const storage = new MemoryStorage();
+    writeUserPins("t", { actions: false }, storage);
+    expect(readUserPins("t", storage)).toEqual({ actions: false });
+  });
+});

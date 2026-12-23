@@ -88,7 +88,7 @@ export function useTableData<T extends Record<string, unknown>>(
     config.columnResizingTableId
       ? `tablecraft-column-visibility-${config.columnResizingTableId}`
       : null;
-  const [initialColumnVisibility] = useState<Record<string, boolean>>(() => {
+  const initialColumnVisibility = useMemo<Record<string, boolean>>(() => {
     const fallback = config.defaultColumnVisibility ?? {};
     if (!visibilityStorageKey) return fallback;
     try {
@@ -97,10 +97,18 @@ export function useTableData<T extends Record<string, unknown>>(
     } catch {
       return fallback;
     }
-  });
+  }, [visibilityStorageKey]);
   const [columnVisibility, setColumnVisibility] = useConditionalState<
     Record<string, boolean>
   >("columnVisibility", initialColumnVisibility, { immediate: Boolean(visibilityStorageKey) });
+  // The state above is only seeded once, so reload visibility when the storage key changes
+  // (e.g. columnResizingTableId changes without a remount).
+  const lastVisibilityKeyRef = useRef(visibilityStorageKey);
+  useEffect(() => {
+    if (lastVisibilityKeyRef.current === visibilityStorageKey) return;
+    lastVisibilityKeyRef.current = visibilityStorageKey;
+    if (visibilityStorageKey) setColumnVisibility(initialColumnVisibility);
+  }, [visibilityStorageKey, initialColumnVisibility, setColumnVisibility]);
   const [columnFilters, setColumnFilters] = useConditionalState<
     Array<{ id: string; value: unknown }>
   >("columnFilters", []);

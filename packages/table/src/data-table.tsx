@@ -64,6 +64,9 @@ function getColumnDefId<T>(col: ColumnDef<T, unknown>): string | undefined {
   if (typeof accessorKey === "string" && accessorKey.length > 0) {
     return accessorKey.replace(/\./g, "_");
   }
+  // TanStack falls back to the header string when an accessorFn column has no id.
+  const header = (col as { header?: unknown }).header;
+  if (typeof header === "string" && header.length > 0) return header;
   return undefined;
 }
 
@@ -766,10 +769,13 @@ export function DataTableView<T extends Record<string, unknown>>({
     setTimeout(() => window.dispatchEvent(new Event("resize")), 100);
   }, [resolvedColumns, resetColumnSizing]);
 
+  // Pins are set up further down; the ref lets the layout reset clear them too.
+  const resetPinsRef = useRef<(() => void) | null>(null);
   const resetTableLayout = useCallback(() => {
     resetColumnOrder();
     resetColumnVisibility();
     resetColumnWidths();
+    resetPinsRef.current?.();
   }, [resetColumnOrder, resetColumnVisibility, resetColumnWidths]);
 
   // ─── Row click handler ───
@@ -884,6 +890,7 @@ export function DataTableView<T extends Record<string, unknown>>({
     const vars: Record<string, string> = {};
     if (theme.headerBackground) vars["--tc-header-bg"] = theme.headerBackground;
     if (theme.headerForeground) vars["--tc-header-fg"] = theme.headerForeground;
+    if (theme.headerHoverBackground) vars["--tc-header-hover"] = theme.headerHoverBackground;
     if (theme.rowHoverBackground) vars["--tc-row-hover"] = theme.rowHoverBackground;
     if (theme.pinnedBackground) vars["--tc-pinned-bg"] = theme.pinnedBackground;
     return vars as React.CSSProperties;
@@ -973,6 +980,14 @@ export function DataTableView<T extends Record<string, unknown>>({
     [commitUserPins]
   );
   // Read lazily: `table` is created further down, so reading it here at render start would hit its temporal dead zone.
+  resetPinsRef.current = pinningEnabled
+    ? () => {
+        const next: UserPins = { ...(defaultPinsRef.current ?? {}) };
+        userPinsRef.current = next;
+        setUserPins(next);
+        writeUserPins(tableId, {});
+      }
+    : null;
   const pinColumn = useCallback(
     (columnId: string, side: "left" | "right" | false) => {
       commitUserPins(pinUserChoice(userPinsRef.current, columnPinningRef.current, columnId, side));
@@ -1583,11 +1598,15 @@ export function DataTableView<T extends Record<string, unknown>>({
                       )?.id ?? null)
                     : null;
 
+                  const customRowClass = isGroupRow
+                    ? undefined
+                    : getRowClassName?.({ row: row.original, index: rowIndex, rows: data });
                   return (
                     <Fragment key={isGroupRow ? `group-row-${row.id}` : row.id}>
                       <tr
                         id={`row-${rowIndex}`}
                         data-slot="table-row"
+                        data-tc-row-class={customRowClass ? "" : undefined}
                         data-row-index={rowIndex}
                         data-state={row.getIsSelected() ? "selected" : undefined}
                         data-group-row={isGroupRow ? "true" : undefined}
@@ -1601,9 +1620,7 @@ export function DataTableView<T extends Record<string, unknown>>({
                             ? "hover:bg-muted/60 cursor-pointer"
                             : "hover:bg-muted/50 data-[state=selected]:bg-muted",
                           onRowClick && !isGroupRow ? "cursor-pointer" : undefined,
-                          !isGroupRow
-                            ? getRowClassName?.({ row: row.original, index: rowIndex, rows: data })
-                            : undefined,
+                          customRowClass,
                         )}
                         onClick={(event) => {
                           if (isGroupRow) {

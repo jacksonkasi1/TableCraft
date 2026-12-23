@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@tablecraft/table`: column toggles update the URL right away, and a literal `%` in a link no longer breaks the table.
 - `@tablecraft/table`: search text is sent as typed (only trimmed); the request adapter encodes it once.
 - `@tablecraft/table`: the toolbar wraps on narrow screens.
+- `@tablecraft/table`: `adapter.export()` sends the adapter's `queryParams`.
+- `@tablecraft/table`: saved column visibility reloads when `columnResizingTableId` changes without a remount.
+- `@tablecraft/table`: `accessorFn` columns without an `id` can be pinned and keep their saved order.
 
 ## [0.2.28] - 2026-10-22
 

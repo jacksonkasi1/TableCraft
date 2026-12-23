@@ -7,7 +7,7 @@ import type { ColumnPinningState } from "@tanstack/react-table-v8";
  * `UserPins` is what the user chose. `undefined` = nothing chosen (left falls back to the first data column, right
  * to none); `null` = the user unpinned that side on purpose.
  */
-export type UserPins = { left?: string | null; right?: string | null };
+export type UserPins = { left?: string | null; right?: string | null; /** `false` = Actions unpinned on purpose. */ actions?: boolean };
 
 export const PIN_EXPAND_ID = "__expand";
 export const PIN_SELECT_ID = "select";
@@ -51,12 +51,13 @@ export function readUserPins(tableId: string, storage: StorageLike | null = defa
   try {
     const saved: unknown = JSON.parse(storage.getItem(columnPinningStorageKey(tableId)) ?? "null");
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return {};
-    const { left, right } = saved as Record<string, unknown>;
+    const { left, right, actions } = saved as Record<string, unknown>;
     const pins: UserPins = {};
     const cleanLeft = cleanSide(left);
     const cleanRight = cleanSide(right);
     if (cleanLeft !== undefined) pins.left = cleanLeft;
     if (cleanRight !== undefined) pins.right = cleanRight;
+    if (typeof actions === "boolean") pins.actions = actions;
     return pins;
   } catch {
     return {};
@@ -67,7 +68,7 @@ export function readUserPins(tableId: string, storage: StorageLike | null = defa
 export function writeUserPins(tableId: string, pins: UserPins, storage: StorageLike | null = defaultStorage()): void {
   if (!storage) return;
   try {
-    if (pins.left === undefined && pins.right === undefined) {
+    if (pins.left === undefined && pins.right === undefined && pins.actions === undefined) {
       storage.removeItem(columnPinningStorageKey(tableId));
     } else {
       storage.setItem(columnPinningStorageKey(tableId), JSON.stringify(pins));
@@ -112,7 +113,7 @@ export function resolveColumnPinning({
   let right: string | undefined;
   if (present(user.right)) right = user.right !== left ? user.right : undefined;
   else if (user.right !== null && !(hasActions || actionsId)) right = [...dataIds].reverse().find((id) => id !== left);
-  const actionsPinned = Boolean(hasActions || actionsId) && (pinActions || right !== undefined);
+  const actionsPinned = Boolean(hasActions || actionsId) && ((user.actions ?? pinActions) || right !== undefined);
   // The checkbox stays first, so a left data pin pins it too.
   const selectPinned = pinSelect || left !== undefined;
   return {
@@ -258,6 +259,13 @@ export function pinUserChoice(
   side: "left" | "right" | false,
 ): UserPins {
   const result: UserPins = { ...user };
+  if (isActionsColumnId(columnId)) {
+    // Actions is always last: it is either pinned right or scrolls with the table.
+    result.actions = side !== false;
+    // Unpinning Actions also frees a right data pin, which would otherwise keep Actions pinned.
+    if (side === false && result.right) result.right = null;
+    return result;
+  }
   const onLeft = (current.left ?? []).includes(columnId);
   const onRight = (current.right ?? []).includes(columnId);
   if (side === "left") {

@@ -315,7 +315,6 @@ export function DataTableToolbar<TData extends ExportableData>({
             tableId={tableId}
             hiddenColumns={hiddenColumns}
             onResetColumnOrder={resetColumnOrder}
-            onResetTableLayout={resetTableLayout}
           />
         )}
 

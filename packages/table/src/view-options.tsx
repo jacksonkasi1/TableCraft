@@ -52,10 +52,13 @@ function PinMenu({
   pinned,
   onPin,
   label,
+  rightOnly = false,
 }: {
   pinned: "left" | "right" | false;
   onPin: (side: "left" | "right" | false) => void;
   label: string;
+  /** Actions only pins on the right. */
+  rightOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const choose = (position: "left" | "right" | false) => {
@@ -89,9 +92,11 @@ function PinMenu({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-32 p-1" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className={optionClass} onClick={() => choose("left")}>
-          Pin left
-        </button>
+        {rightOnly ? null : (
+          <button type="button" className={optionClass} onClick={() => choose("left")}>
+            Pin left
+          </button>
+        )}
         <button type="button" className={optionClass} onClick={() => choose("right")}>
           Pin right
         </button>
@@ -213,6 +218,7 @@ export function DataTableViewOptions<TData>({
   const isLoading = table.options.meta?.isLoadingColumns ?? false;
   const pinColumn = table.options.meta?.pinColumn;
   const getPinnedSide = table.options.meta?.getPinnedSide;
+  const actionsColumn = table.getAllLeafColumns().find((column) => isActionsColumnId(column.id));
 
   const storageKey = tableId
     ? `${COLUMN_ORDER_STORAGE_KEY}-${tableId}`
@@ -394,6 +400,23 @@ export function DataTableViewOptions<TData>({
                     </SortableContext>
                   </DndContext>
                 </CommandGroup>
+                {pinColumn && actionsColumn ? (
+                  <CommandGroup>
+                    {/* Actions is always last: it can only be pinned right or unpinned, not moved or hidden. */}
+                    <CommandItem className="flex items-center gap-2 select-none" onSelect={() => undefined}>
+                      {/* Same width as the drag handle, so the label lines up with the rows above. */}
+                      <span aria-hidden="true" className="-ml-1 w-6 shrink-0" />
+                      <span className="flex-grow truncate">Actions</span>
+                      <PinMenu
+                        pinned={getPinnedSide?.(actionsColumn.id) ?? false}
+                        onPin={(side) => pinColumn(actionsColumn.id, side)}
+                        label="Actions"
+                        rightOnly
+                      />
+                      <span aria-hidden="true" className="h-4 w-4 shrink-0" />
+                    </CommandItem>
+                  </CommandGroup>
+                ) : null}
               </>
             )}
 

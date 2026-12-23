@@ -15,6 +15,29 @@ import {
   PopoverTrigger,
 } from "./components/popover";
 
+/**
+ * Inserts export-only companion columns into `headers` (in place), each right after its
+ * first exported anchor. Companions sharing an anchor keep their configured order.
+ * Returns the label of every inserted companion, keyed by column key.
+ */
+export function insertCompanionColumns(
+  headers: string[],
+  companions: readonly { key: string; label: string; after: readonly string[] }[],
+): Record<string, string> {
+  const labels: Record<string, string> = {};
+  const lastByAnchor = new Map<string, string>();
+  for (const column of companions) {
+    const anchor = column.after.find((id) => headers.includes(id));
+    if (anchor && !headers.includes(column.key)) {
+      const insertAfter = lastByAnchor.get(anchor) ?? anchor;
+      headers.splice(headers.indexOf(insertAfter) + 1, 0, column.key);
+      lastByAnchor.set(anchor, column.key);
+      labels[column.key] = column.label;
+    }
+  }
+  return labels;
+}
+
 interface DataTableExportProps<TData extends ExportableData> {
   table: Table<TData>;
   data: TData[];
@@ -66,14 +89,10 @@ export function DataTableExport<TData extends ExportableData>({
     const baseHeaders = [...exportHeaders];
 
     // Export-only columns, each placed right after the first of its `after` keys that is exported.
-    const companionLabels: Record<string, string> = {};
-    for (const column of exportConfig?.companionColumns ?? []) {
-      const anchor = column.after.find((id) => exportHeaders.includes(id));
-      if (anchor && !exportHeaders.includes(column.key)) {
-        exportHeaders.splice(exportHeaders.indexOf(anchor) + 1, 0, column.key);
-        companionLabels[column.key] = column.label;
-      }
-    }
+    const companionLabels = insertCompanionColumns(
+      exportHeaders,
+      exportConfig?.companionColumns ?? [],
+    );
 
     const defaultMapping = (() => {
       const mapping: Record<string, string> = {};
