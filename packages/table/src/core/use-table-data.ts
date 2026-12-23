@@ -196,7 +196,10 @@ export function useTableData<T extends Record<string, unknown>>(
             adapter,
             params: queryParams,
             signal: controller.signal,
-            getRowId: (row) => String(row[idField]),
+            getRowId: (row) => {
+              const id = row[idField];
+              return id === undefined || id === null ? undefined : String(id);
+            },
             onPartial: (partial) => {
               if (keepRows) return;
               hasPartial = true;

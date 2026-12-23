@@ -167,6 +167,7 @@ function VirtualRows<T>({
         const measureProps: VirtualRowProps = {
           ref: virtualizer.measureElement,
           "data-index": virtualItem.index,
+          "aria-rowindex": headerRowCount + virtualItem.index + 1,
         };
         return (
           <Fragment key={virtualItem.key}>
@@ -174,10 +175,7 @@ function VirtualRows<T>({
               ? renderPending(measureProps)
               : item.isDetail
               ? renderDetail(item.row, measureProps)
-              : renderRow(item.row, item.rowIndex, {
-                ...measureProps,
-                "aria-rowindex": headerRowCount + item.rowIndex + 1,
-              })}
+              : renderRow(item.row, item.rowIndex, measureProps)}
           </Fragment>
         );
       })}

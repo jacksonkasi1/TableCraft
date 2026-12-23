@@ -305,7 +305,9 @@ export function DataTableView<T extends Record<string, unknown>>({
             }
             onCheckedChange={(value) => {
               table.toggleAllPageRowsSelected(!!value);
-              selectRestRef.current = !!value && !isPageCompleteRef.current;
+              selectRestRef.current = value && !isPageCompleteRef.current
+                ? new Set(table.getRowModel().rows.map((row) => row.id))
+                : null;
             }}
             aria-label="Select all"
             className="translate-y-[2px]"
@@ -407,26 +409,23 @@ export function DataTableView<T extends Record<string, unknown>>({
   // ─── Row selection ───
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({});
 
-  // "Select all" while the page is still loading also covers the rows that arrive later.
-  const selectRestRef = useRef(false);
+  // "Select all" while the page is still loading also covers the rows that arrive later. Holds the
+  // ids that were already there, so unticking one of those is respected; null when it is off.
+  const selectRestRef = useRef<Set<string> | null>(null);
   const isPageCompleteRef = useRef(isPageComplete);
   isPageCompleteRef.current = isPageComplete;
-  const handleRowSelectionChange = useCallback(
-    (updater: React.SetStateAction<Record<string, boolean>>) => {
-      selectRestRef.current = false;
-      setRowSelection(updater);
-    },
-    []
-  );
   useEffect(() => {
-    selectRestRef.current = false;
+    selectRestRef.current = null;
   }, [adapter, page, pageSize, search, sortBy, sortOrder, dateRange]);
   useEffect(() => {
-    if (!selectRestRef.current) return;
-    if (isPageComplete) selectRestRef.current = false;
+    const known = selectRestRef.current;
+    if (!known) return;
+    const arrived = data.map((row) => String(row[idField])).filter((id) => !known.has(id));
+    selectRestRef.current = isPageComplete ? null : new Set([...known, ...arrived]);
+    if (arrived.length === 0) return;
     setRowSelection((current) => {
       const next = { ...current };
-      for (const row of data) next[String(row[idField])] = true;
+      for (const id of arrived) next[id] = true;
       return next;
     });
   }, [data, isPageComplete, idField]);
@@ -640,7 +639,7 @@ export function DataTableView<T extends Record<string, unknown>>({
   );
 
   const clearSelection = useCallback(() => {
-    selectRestRef.current = false;
+    selectRestRef.current = null;
     setRowSelection({});
   }, []);
 
@@ -672,7 +671,17 @@ export function DataTableView<T extends Record<string, unknown>>({
     if (totalSelectedItems === 0) return [];
 
     const selectedIds = new Set(Object.keys(rowSelection));
-    const allRows = flattenTree(data);
+    let pageRows = data;
+    const known = selectRestRef.current;
+    if (known) {
+      // "Select all" was used before the page finished loading: wait for the rest of it.
+      pageRows = await getPageData();
+      for (const row of pageRows) {
+        const id = String(row[idField]);
+        if (!known.has(id)) selectedIds.add(id);
+      }
+    }
+    const allRows = flattenTree(pageRows);
     const itemsOnPage = allRows.filter((item) => selectedIds.has(String(item[idField])));
     const idsOnPage = new Set(itemsOnPage.map((item) => String(item[idField])));
     const idsToFetch = [...selectedIds].filter((id) => !idsOnPage.has(id));
@@ -691,10 +700,10 @@ export function DataTableView<T extends Record<string, unknown>>({
     // Cross-page export: fetch ALL selected IDs sorted via the backend.
     const fetchedAllSorted = await adapter.queryByIds([...selectedIds], { sortBy, sortOrder });
     return validateSelectedRows(fetchedAllSorted, selectedIds, idField);
-  }, [data, rowSelection, totalSelectedItems, adapter, idField, sortBy, sortOrder, flattenTree]);
+  }, [data, rowSelection, totalSelectedItems, adapter, idField, sortBy, sortOrder, flattenTree, getPageData]);
 
   const getAllItems = useCallback((): T[] => flattenTree(data), [data, flattenTree]);
-  // Export waits for the whole page, not just the rows that have arrived.
+  // Export waits for the page being loaded, so it never saves half a page or the previous one.
   const getPageItems = useCallback(
     async (): Promise<T[]> => flattenTree(await getPageData()),
     [getPageData, flattenTree]
@@ -1121,7 +1130,7 @@ export function DataTableView<T extends Record<string, unknown>>({
       manualFiltering: true,
       groupedColumnMode: false as const,
       getSubRows: getSubRows ? (row: T) => getSubRows(row) : undefined,
-      onRowSelectionChange: handleRowSelectionChange,
+      onRowSelectionChange: setRowSelection,
       onSortingChange: handleSortingChange,
       onColumnVisibilityChange: setUrlColumnVisibility as (updater: VisibilityState | ((prev: VisibilityState) => VisibilityState)) => void,
       onPaginationChange: handlePaginationChange,
@@ -1549,6 +1558,12 @@ export function DataTableView<T extends Record<string, unknown>>({
 
   const bodyRows = table.getRowModel().rows;
   const headerRowCount = table.getHeaderGroups().length;
+  const hasDetail = (row: Row<T>) =>
+    Boolean(renderSubRow) && !row.getIsGrouped() && row.getIsExpanded();
+  const virtualRowCount = isVirtualized && !isTableLoading
+    ? headerRowCount + bodyRows.length + bodyRows.filter(hasDetail).length +
+      pendingRows
+    : undefined;
 
   const tableScrollBox = (
     <div
@@ -1574,9 +1589,7 @@ export function DataTableView<T extends Record<string, unknown>>({
         <table
           data-slot="table"
           aria-busy={isTableLoading}
-          aria-rowcount={
-            isVirtualized && !isTableLoading ? headerRowCount + bodyRows.length + pendingRows : undefined
-          }
+          aria-rowcount={virtualRowCount}
           className={cn(
             "w-full caption-bottom text-sm",
             tableConfig.enableColumnResizing && "resizable-table"
@@ -1643,8 +1656,7 @@ export function DataTableView<T extends Record<string, unknown>>({
                 scrollKey={scrollKey}
                 columnCount={totalVisibleColumns}
                 headerRowCount={headerRowCount}
-                hasDetail={(row) =>
-                  Boolean(renderSubRow) && !row.getIsGrouped() && row.getIsExpanded()}
+                hasDetail={hasDetail}
                 // Master-detail sub-row, only for non-group leaf rows
                 renderDetail={(row, rowProps) => (
                   <tr {...rowProps} className="bg-muted/30 hover:bg-muted/30 border-b">
@@ -1929,9 +1941,7 @@ export function DataTableView<T extends Record<string, unknown>>({
           clearSelection={clearSelection}
           getSelectedItems={getSelectedItems as () => Promise<ExportableData[]>}
           getAllItems={getAllItems as () => ExportableData[]}
-          getPageItems={isPageComplete
-            ? undefined
-            : getPageItems as unknown as () => Promise<ExportableData[]>}
+          getPageItems={getPageItems as unknown as () => Promise<ExportableData[]>}
           config={effectiveConfig}
           exportConfig={exportConfig as unknown as ExportConfig<ExportableData>}
           resetColumnSizing={resetColumnWidths}

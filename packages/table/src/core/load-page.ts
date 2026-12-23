@@ -8,8 +8,10 @@ import { mapWithConcurrency } from "../utils/concurrency";
 export const FIRST_BATCH_SIZE = 100;
 /** Background requests in flight at once: leaves connections free for the rest of the app. */
 const MAX_PARALLEL_REQUESTS = 3;
-/** A page is never split into more requests than this. */
+/** Largest number of parts tried when looking for an even split. */
 const MAX_REQUESTS = 100;
+/** How long to wait for metadata; the limit is still noticed from the responses without it. */
+const METADATA_TIMEOUT_MS = 3000;
 
 /** Page size limits the backend reported or was seen to apply. */
 const pageSizeLimits = new WeakMap<object, number>();
@@ -26,8 +28,8 @@ interface LoadPageOptions<T> {
   adapter: DataAdapter<T>;
   params: QueryParams;
   signal: AbortSignal;
-  /** Used to drop rows that two requests both returned. */
-  getRowId: (row: T) => string;
+  /** Used to drop rows that two requests both returned; `undefined` keeps the row. */
+  getRowId: (row: T) => string | undefined;
   /** Called with the first rows, and again whenever more rows are ready to show. */
   onPartial: (page: PartialPage<T>) => void;
 }
@@ -38,6 +40,11 @@ export function fitRequestSize(pageSize: number, limit: number): number | null {
     if (pageSize % parts === 0 && pageSize / parts <= limit) return pageSize / parts;
   }
   return null;
+}
+
+/** An even split when there is one; otherwise the limit, with the overlapping rows cut off. */
+function pickRequestSize(pageSize: number, limit: number): number {
+  return fitRequestSize(pageSize, limit) ?? limit;
 }
 
 function learnLimit(adapter: object, limit: number): void {
@@ -54,11 +61,18 @@ function assertNotClamped<T>(adapter: object, result: QueryResult<T>, size: numb
 }
 
 async function readMaxPageSize<T>(adapter: DataAdapter<T>): Promise<number> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const max = (await adapter.meta?.())?.capabilities?.pagination?.maxPageSize;
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), METADATA_TIMEOUT_MS);
+    });
+    const metadata = await Promise.race([adapter.meta?.(), timeout]);
+    const max = metadata?.capabilities?.pagination?.maxPageSize;
     if (max && max > 0) learnLimit(adapter, max);
   } catch {
     // No metadata: a limit is still noticed from the response.
+  } finally {
+    clearTimeout(timer);
   }
   return pageSizeLimits.get(adapter) ?? Infinity;
 }
@@ -88,16 +102,28 @@ async function loadPageOnce<T>({
   const { page, pageSize } = params;
   const offset = (page - 1) * pageSize;
   const knownLimit = pageSizeLimits.get(adapter) ?? Infinity;
-  const headSize = fitRequestSize(pageSize, Math.min(FIRST_BATCH_SIZE, knownLimit));
-  if (headSize === null || headSize === pageSize) return adapter.query(params, { signal });
+  const headSize = pickRequestSize(pageSize, Math.min(FIRST_BATCH_SIZE, knownLimit));
 
-  const fetchBlock = (size: number, index: number) =>
-    adapter.query({ ...params, page: offset / size + 1 + index, pageSize: size }, { signal });
+  const fetchBlock = async (size: number, index: number) => {
+    const firstPage = Math.floor(offset / size) + 1;
+    const block = await adapter.query(
+      { ...params, page: firstPage + index, pageSize: size },
+      { signal },
+    );
+    // More rows than asked for means the adapter ignores paging, not that it clamped.
+    if (block.data.length <= size) assertNotClamped(adapter, block, size);
+    return block;
+  };
+  /** The rows of this page in consecutive blocks: the first block can start before the page. */
+  const trim = (rows: T[], size: number) => {
+    const skip = offset % size;
+    return skip === 0 && rows.length <= pageSize ? rows : rows.slice(skip, skip + pageSize);
+  };
 
   const head = await fetchBlock(headSize, 0);
   // An adapter that ignores paging already returned everything.
   if (head.data.length > headSize) return head;
-  assertNotClamped(adapter, head, headSize);
+  const headRows = trim(head.data, headSize);
 
   const { total, countMode, totalPages } = head.meta;
   const isTotalExact = total !== null && total !== undefined && countMode !== "estimated";
@@ -114,66 +140,73 @@ async function loadPageOnce<T>({
     },
   });
 
-  const isLastBatch = expected !== null
-    ? expected <= head.data.length
-    : head.data.length < headSize;
-  if (isLastBatch || head.data.length === 0) return toResult(head.data);
+  const isLastBatch = headRows.length === pageSize || (expected !== null
+    ? expected <= headRows.length
+    : head.data.length < headSize);
+  if (isLastBatch || head.data.length === 0) return toResult(headRows);
 
+  let isActive = true;
   const publish = (data: T[]) => {
-    if (signal.aborted) return;
+    // A request still in flight after a failure must not change the rows of the next attempt.
+    if (!isActive || signal.aborted) return;
     onPartial({
       result: toResult(data),
       pendingRows: expected === null ? 0 : Math.max(0, expected - data.length),
     });
   };
-  publish(head.data);
+  publish(headRows);
 
   const limit = await readMaxPageSize(adapter);
-  const blockSize = Math.max(headSize, fitRequestSize(pageSize, limit) ?? headSize);
+  const blockSize = Math.max(headSize, pickRequestSize(pageSize, limit));
   const blocks: Array<T[] | undefined> = blockSize === headSize ? [head.data] : [];
-  const blockCount = Math.ceil((expected ?? pageSize) / blockSize);
-  let shown = head.data.length;
+  const blockCount = Math.ceil(((offset % blockSize) + (expected ?? pageSize)) / blockSize);
+  let shown = headRows.length;
   let reachedEnd = false;
 
   /** Rows of every block up to the first one still missing. */
   const readyRows = (): T[] => {
     const firstMissing = Array.from({ length: blockCount }, (_, i) => i)
       .find((index) => blocks[index] === undefined) ?? blockCount;
-    const rows = blocks.slice(0, firstMissing).flatMap((block) => block ?? []);
+    const rows = trim(blocks.slice(0, firstMissing).flatMap((block) => block ?? []), blockSize);
     if (blockCount === 1) return rows;
-    const byId = new Map<string, T>();
-    for (const row of rows) {
+    const seen = new Set<string>();
+    return rows.filter((row) => {
       const id = getRowId(row);
-      if (!byId.has(id)) byId.set(id, row);
-    }
-    if (byId.size === rows.length) return rows;
-    return [...byId.values()];
+      // Without an id there is no telling whether two rows are the same one.
+      if (id === undefined) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
   };
 
   const missing = Array.from({ length: blockCount }, (_, i) => i).filter((i) => !blocks[i]);
-  await mapWithConcurrency(missing, MAX_PARALLEL_REQUESTS, async (index) => {
-    signal.throwIfAborted();
-    if (reachedEnd) {
-      blocks[index] = [];
-      return;
-    }
-    const block = await fetchBlock(blockSize, index);
-    signal.throwIfAborted();
-    assertNotClamped(adapter, block, blockSize);
-    blocks[index] = block.data;
-    if (expected === null && block.data.length < blockSize) reachedEnd = true;
-    const rows = readyRows();
-    if (rows.length > shown) {
-      shown = rows.length;
-      publish(rows);
-    }
-  });
+  try {
+    await mapWithConcurrency(missing, MAX_PARALLEL_REQUESTS, async (index) => {
+      signal.throwIfAborted();
+      if (reachedEnd) {
+        blocks[index] = [];
+        return;
+      }
+      const block = await fetchBlock(blockSize, index);
+      signal.throwIfAborted();
+      blocks[index] = block.data;
+      if (expected === null && block.data.length < blockSize) reachedEnd = true;
+      const rows = readyRows();
+      if (rows.length > shown) {
+        shown = rows.length;
+        publish(rows);
+      }
+    });
+  } finally {
+    isActive = false;
+  }
 
   const rows = readyRows();
-  const fetched = blocks.reduce((count, block) => count + (block?.length ?? 0), 0);
-  if (rows.length < fetched) {
+  const loaded = trim(blocks.flatMap((block) => block ?? []), blockSize).length;
+  if (rows.length < loaded) {
     console.warn(
-      `[TableCraft] ${fetched - rows.length} rows came back twice while loading a large page, so ` +
+      `[TableCraft] ${loaded - rows.length} rows came back twice while loading a large page, so ` +
       "others may be missing. Sort by a unique column, or raise the backend's page size limit.",
     );
   }
