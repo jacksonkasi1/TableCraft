@@ -217,6 +217,92 @@ describe.each([
     expect(drawnRows(container).some((row) => row.textContent?.includes("Row 500"))).toBe(true);
   });
 
+  it("exports and selects rows that are still loading", async () => {
+    let finish: () => void = () => undefined;
+    const slowAdapter: DataAdapter<TestRow> = {
+      ...adapter,
+      async query(params, options) {
+        if (params.pageSize > 100) await new Promise<void>((resolve) => { finish = resolve; });
+        return adapter.query(params, options);
+      },
+    };
+    const exported = vi.fn((rows: TestRow[]) => rows);
+    const onSelection = vi.fn();
+    const container = await render(
+      <DataTable
+        adapter={slowAdapter}
+        columns={COLUMNS}
+        config={{ ...CONFIG, enableToolbar: true, enableExport: true, enableRowSelection: true }}
+        exportConfig={{ entityName: "rows", expandRows: exported }}
+        renderToolbar={({ totalSelected }) => {
+          onSelection(totalSelected);
+          return null;
+        }}
+      />,
+    );
+    vi.stubGlobal("URL", Object.assign(URL, {
+      createObjectURL: () => "blob:test",
+      revokeObjectURL: () => undefined,
+    }));
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const click = async (element: Element | null | undefined) => {
+      await act(async () => (element as HTMLElement).click());
+    };
+    const buttonNamed = (name: string) =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent?.includes(name));
+
+    await click(container.querySelector('[aria-label="Select all"]'));
+    await click(container.querySelectorAll('[aria-label="Select row"]')[1]);
+    expect(onSelection).toHaveBeenLastCalledWith(99);
+    await click(buttonNamed("Export"));
+    await click(buttonNamed("CSV"));
+    expect(exported).not.toHaveBeenCalled();
+
+    await act(async () => finish());
+    await settle();
+    // Everything but the unticked row, both in the file and in the selection.
+    expect(exported.mock.calls[0]?.[0]).toHaveLength(999);
+    expect(exported.mock.calls[0]?.[0].some((row) => row.id === "1")).toBe(false);
+    expect(onSelection).toHaveBeenLastCalledWith(999);
+  });
+
+  it("exports the page being loaded, not the previous one", async () => {
+    let finish: () => void = () => undefined;
+    const slowAdapter: DataAdapter<TestRow> = {
+      ...adapter,
+      async query(params, options) {
+        if (params.page === 2) await new Promise<void>((resolve) => { finish = resolve; });
+        return adapter.query(params, options);
+      },
+    };
+    const exported = vi.fn((_rows: TestRow[]): TestRow[] => []);
+    const container = await render(
+      <DataTable
+        adapter={slowAdapter}
+        columns={COLUMNS}
+        config={{
+          ...CONFIG,
+          defaultPageSize: 50,
+          enableToolbar: true,
+          enableExport: true,
+          keepPreviousData: true,
+        }}
+        exportConfig={{ entityName: "rows", expandRows: exported }}
+      />,
+    );
+    const click = async (element: Element | null | undefined) => {
+      await act(async () => (element as HTMLElement).click());
+    };
+    const buttonNamed = (name: string) =>
+      [...document.querySelectorAll("button")].find((el) => el.textContent?.includes(name));
+    await click(container.querySelector('[aria-label="Go to next page"]'));
+    await click(buttonNamed("Export"));
+    await click(buttonNamed("CSV"));
+    await act(async () => finish());
+    await settle();
+    expect(exported.mock.calls[0]?.[0][0]?.id).toBe("50");
+  });
+
   it("opens a detail row as its own measured row", async () => {
     const container = await render(
       <DataTable
@@ -233,6 +319,8 @@ describe.each([
     expect(rows[0]?.textContent).toContain("Row 0");
     expect(rows[1]?.textContent).toBe("Detail Row 0");
     expect(rows[1]?.getAttribute("data-index")).toBe("1");
+    expect(rows[2]?.getAttribute("aria-rowindex")).toBe("4");
+    expect(container.querySelector("table")?.getAttribute("aria-rowcount")).toBe("1002");
   });
 
   it("works with row grouping", async () => {

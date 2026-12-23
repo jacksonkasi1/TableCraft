@@ -69,7 +69,7 @@ function load(adapter: DataAdapter<TestRow>, params: Partial<QueryParams> = {}) 
     adapter,
     params: { ...PARAMS, ...params },
     signal: new AbortController().signal,
-    getRowId: (row) => String(row.id),
+    getRowId: (row) => (row.id === undefined ? undefined : String(row.id)),
     onPartial: (partial) => partials.push(partial),
   });
   return { partials, result };
@@ -142,7 +142,7 @@ describe("loadPage", () => {
       return result;
     };
     const ids = (await load(adapter, { pageSize: 200 }).result).data.map((row) => row.id);
-    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual([...range(0, 100), ...range(101, 99)]);
     expect(console.warn).toHaveBeenCalledOnce();
   });
 
@@ -163,7 +163,55 @@ describe("loadPage", () => {
     })).rejects.toThrow();
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(onPartial).toHaveBeenCalledOnce();
-    expect(requests.length).toBeLessThan(10);
+    expect(requests).toHaveLength(1);
+  });
+
+  it.each([1, 2, 5])("loads page %i of a size that does not split evenly", async (page) => {
+    const { adapter } = createServer({ total: 5000, maxPageSize: 100 });
+    const { partials, result } = load(adapter, { page, pageSize: 1009 });
+    const start = (page - 1) * 1009;
+    const loaded = await result;
+    expect(loaded.data.map((row) => row.id)).toEqual(range(start, Math.min(1009, 5000 - start)));
+    expect(loaded.meta).toMatchObject({ page, pageSize: 1009, totalPages: 5 });
+    expect(partials[0]?.result.data[0]).toEqual({ id: start });
+  });
+
+  it("keeps rows that have no id", async () => {
+    const { adapter } = createServer({ total: 300, maxPageSize: 100, announceLimit: true });
+    const query = adapter.query.bind(adapter);
+    adapter.query = async (params, options) => {
+      const result = await query(params, options);
+      return { ...result, data: result.data.map(() => ({}) as TestRow) };
+    };
+    expect((await load(adapter, { pageSize: 300 }).result).data).toHaveLength(300);
+  });
+
+  it("publishes nothing after a request failed", async () => {
+    const { adapter } = createServer({ total: 5000, maxPageSize: 100, announceLimit: true });
+    const query = adapter.query.bind(adapter);
+    adapter.query = async (params, options) => {
+      if (params.page === 3) throw new Error("offline");
+      if (params.page === 2) await new Promise((resolve) => setTimeout(resolve, 20));
+      return query(params, options);
+    };
+    const { partials, result } = load(adapter);
+    await expect(result).rejects.toThrow("offline");
+    const seen = partials.length;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(partials).toHaveLength(seen);
+  });
+
+  it("does not wait forever for metadata", async () => {
+    vi.useFakeTimers();
+    try {
+      const { adapter } = createServer({ total: 5000 });
+      adapter.meta = () => new Promise(() => undefined);
+      const { result } = load(adapter);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect((await result).data).toHaveLength(1000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

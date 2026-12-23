@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.2.30] - 2026-12-24
+
+### Fixed
+
+- `@tablecraft/table`: exporting after "Select all" while a large page is still loading waits for the remaining rows.
+- `@tablecraft/table`: exporting right after a page, sort or search change saves the new rows, not the previous ones.
+- `@tablecraft/table`: unticking a row while the page loads no longer stops the remaining rows from being selected.
+- `@tablecraft/table`: background loading keeps rows without an id, works with page sizes that do not split evenly,
+  does not wait forever for metadata, and shows nothing more once a request has failed.
+- `@tablecraft/table`: `aria-rowcount` and `aria-rowindex` count open detail rows in virtualized tables.
+
 ## [0.2.29] - 2026-12-24
 
 ### Added

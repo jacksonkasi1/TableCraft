@@ -268,7 +268,7 @@
     },
     "packages/table": {
       "name": "@tablecraft/table",
-      "version": "0.2.29",
+      "version": "0.2.30",
       "dependencies": {
         "@dnd-kit/core": "^6.3.1",
         "@dnd-kit/modifiers": "^9.0.0",
