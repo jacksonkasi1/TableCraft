@@ -43,6 +43,8 @@ interface DataTableExportProps<TData extends ExportableData> {
   data: TData[];
   selectedCount: number;
   getSelectedItems?: () => Promise<TData[]>;
+  /** Every row of the current page, waiting for rows that are still loading. Default: `data`. */
+  getPageItems?: () => Promise<TData[]>;
   exportConfig?: ExportConfig<TData>;
   tableConfig: TableConfig;
 }
@@ -52,6 +54,7 @@ export function DataTableExport<TData extends ExportableData>({
   data,
   selectedCount,
   getSelectedItems,
+  getPageItems,
   exportConfig,
   tableConfig,
 }: DataTableExportProps<TData>) {
@@ -91,7 +94,7 @@ export function DataTableExport<TData extends ExportableData>({
     // Export-only columns, each placed right after the first of its `after` keys that is exported.
     const companionLabels = insertCompanionColumns(
       exportHeaders,
-      exportConfig?.companionColumns ?? [],
+      (exportConfig?.companionColumns ?? []).filter((column) => !removeSet.has(column.key)),
     );
 
     const defaultMapping = (() => {
@@ -137,6 +140,9 @@ export function DataTableExport<TData extends ExportableData>({
       if (mode === "selected" && getSelectedItems) {
         toast.loading("Preparing export...", { id: "export-toast" });
         exportRows = await getSelectedItems();
+      } else if (getPageItems) {
+        toast.loading("Preparing export...", { id: "export-toast" });
+        exportRows = await getPageItems();
       } else {
         exportRows = data;
       }
@@ -150,6 +156,10 @@ export function DataTableExport<TData extends ExportableData>({
         getExportMeta();
       const rowsToExport = (exportConfig?.expandRows?.(exportRows, exportHeaders) ??
         exportRows) as TData[];
+      if (rowsToExport.length === 0) {
+        toast.error("No data to export", { id: "export-toast" });
+        return;
+      }
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
       const filename = `${entityName}-export-${timestamp}`;
       const transformFunction = createTimezoneExportTransform(
@@ -183,6 +193,9 @@ export function DataTableExport<TData extends ExportableData>({
           `Exported ${rowsToExport.length} ${entityName} to ${type.toUpperCase()}`,
           { id: "export-toast" }
         );
+      } else {
+        // Also replaces the "Preparing export..." toast, which would otherwise stay up.
+        toast.error("Export failed", { id: "export-toast" });
       }
     } catch (error) {
       console.error("Export error:", error);

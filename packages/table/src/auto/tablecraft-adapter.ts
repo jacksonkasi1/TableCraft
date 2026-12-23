@@ -1,5 +1,10 @@
 import type { DataAdapter, QueryParams, QueryResult, TableMetadata } from "../types";
+import { mapWithConcurrency } from "../utils/concurrency";
 import { isAxiosInstance, createAxiosFetchAdapter, type MinimalResponse } from "@tablecraft/client";
+
+/** 100 UUIDs are about 4 KB of URL; many servers and proxies reject URLs over 8 KB. */
+const MAX_IDS_PER_REQUEST = 100;
+const MAX_PARALLEL_ID_REQUESTS = 4;
 
 // ─── Filter type helpers ──────────────────────────────────────────────────────
 
@@ -155,11 +160,15 @@ export function createTableCraftAdapter<T = Record<string, unknown>, TFilters = 
 
   function applyQueryParams(url: string): string {
     if (!options.queryParams) return url;
-    const requestUrl = new URL(url, globalThis.location?.origin ?? "http://localhost");
+    // Edited as text so a relative URL stays relative (an axios `baseURL` must still apply).
+    const queryStart = url.indexOf("?");
+    const path = queryStart === -1 ? url : url.slice(0, queryStart);
+    const search = new URLSearchParams(queryStart === -1 ? "" : url.slice(queryStart));
     for (const [key, value] of Object.entries(options.queryParams)) {
-      requestUrl.searchParams.set(key, value);
+      search.set(key, value);
     }
-    return requestUrl.toString();
+    const queryString = search.toString();
+    return queryString ? `${path}?${queryString}` : path;
   }
 
   async function request<R>(url: string, signal?: AbortSignal): Promise<R> {
@@ -315,7 +324,8 @@ export function createTableCraftAdapter<T = Record<string, unknown>, TFilters = 
       const { dateRangeCol, metadata } = await getMetadataWithFallback();
       const idKey = options.idField || "id";
       const maxPageSize = metadata?.capabilities?.pagination?.maxPageSize;
-      const chunkSize = maxPageSize && maxPageSize > 0 ? maxPageSize : ids.length;
+      // IDs travel in the URL, so keep each request short even when the page size limit is high.
+      const chunkSize = Math.min(maxPageSize && maxPageSize > 0 ? maxPageSize : Infinity, MAX_IDS_PER_REQUEST);
 
       const chunks: Array<(string | number)[]> = [];
       for (let i = 0; i < ids.length; i += chunkSize) {
@@ -337,7 +347,7 @@ export function createTableCraftAdapter<T = Record<string, unknown>, TFilters = 
         return result.data;
       };
 
-      const fetched = (await Promise.all(chunks.map(fetchChunk))).flat();
+      const fetched = (await mapWithConcurrency(chunks, MAX_PARALLEL_ID_REQUESTS, fetchChunk)).flat();
       if (sortOptions?.sortBy) {
         const key = sortOptions.sortBy as keyof T;
         const dir = sortOptions.sortOrder === "desc" ? -1 : 1;

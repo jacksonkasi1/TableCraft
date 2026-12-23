@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { DataAdapter, QueryParams, QueryResult, TableConfig } from "../types";
 import { createConditionalStateHook } from "./use-conditional-state";
 import { preprocessSearch } from "../utils/search";
+import { FIRST_BATCH_SIZE, loadPage } from "./load-page";
 
 export interface UseTableDataReturn<T> {
   /** Current page data */
@@ -19,6 +20,16 @@ export interface UseTableDataReturn<T> {
   isError: boolean;
   /** Error object */
   error: Error | null;
+  /** Rows of the current page that are still loading in the background; 0 when the total is unknown. */
+  pendingRows: number;
+  /** False while only part of the current page is loaded. */
+  isPageComplete: boolean;
+  /** Set when the first rows are shown but the rest of the page failed to load. */
+  loadMoreError: Error | null;
+  /** Load the page again after `loadMoreError`, keeping the rows already shown. */
+  retryLoad: () => void;
+  /** Resolves with every row of the current page once background loading is done. */
+  getPageData: () => Promise<T[]>;
 
   // ─── State values ───
   page: number;
@@ -54,13 +65,21 @@ export interface UseTableDataReturn<T> {
   ) => void;
 }
 
+export interface UseTableDataOptions<T> {
+  /** Show the first rows of a large page at once and load the rest in the background. */
+  progressive?: boolean;
+  /** Field that identifies a row. Default `id`. */
+  idField?: keyof T;
+}
+
 /**
  * Core data hook — manages all table state and data fetching.
  * This is the brain of the DataTable component.
  */
 export function useTableData<T extends Record<string, unknown>>(
   adapter: DataAdapter<T>,
-  config: TableConfig
+  config: TableConfig,
+  { progressive = false, idField = "id" as keyof T }: UseTableDataOptions<T> = {}
 ): UseTableDataReturn<T> {
   const useConditionalState = createConditionalStateHook(config.enableUrlState);
 
@@ -119,6 +138,13 @@ export function useTableData<T extends Record<string, unknown>>(
   const [error, setError] = useState<Error | null>(null);
   const [result, setResult] = useState<QueryResult<T> | null>(null);
   const [adapterRevision, setAdapterRevision] = useState(0);
+  const [pendingRows, setPendingRows] = useState(0);
+  const [isPageComplete, setIsPageComplete] = useState(true);
+  const [loadMoreError, setLoadMoreError] = useState<Error | null>(null);
+  const [retryCount, setRetryCount] = useState(0);
+  const lastRetryRef = useRef(retryCount);
+  const shownParamsRef = useRef<QueryParams | null>(null);
+  const pageDataRef = useRef<Promise<T[]>>(Promise.resolve([]));
 
   const abortRef = useRef<AbortController | null>(null);
 
@@ -150,27 +176,64 @@ export function useTableData<T extends Record<string, unknown>>(
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const fetchData = async () => {
+    const isRetry = lastRetryRef.current !== retryCount;
+    lastRetryRef.current = retryCount;
+    // Refreshing the rows on screen: swap them once complete instead of shrinking to the first few.
+    const keepRows = Boolean(result) && shownParamsRef.current === queryParams &&
+      (isRetry || Boolean(config.keepPreviousData));
+
+    const fetchData = async (): Promise<T[]> => {
+      let hasPartial = keepRows && isRetry;
       try {
         // When keepPreviousData is on and we already have rows, skip the
         // skeleton flash — render the prior data until the new query resolves.
-        if (!(config.keepPreviousData && result)) {
+        if (!(result && (config.keepPreviousData || isRetry))) {
           setIsLoading(true);
         }
-        const data = await adapter.query(queryParams, { signal: controller.signal });
+        setLoadMoreError(null);
+        const loaded = progressive && queryParams.pageSize > FIRST_BATCH_SIZE
+          ? await loadPage<T>({
+            adapter,
+            params: queryParams,
+            signal: controller.signal,
+            getRowId: (row) => String(row[idField]),
+            onPartial: (partial) => {
+              if (keepRows) return;
+              hasPartial = true;
+              shownParamsRef.current = queryParams;
+              setResult(partial.result);
+              setPendingRows(partial.pendingRows);
+              setIsPageComplete(false);
+              setIsError(false);
+              setError(null);
+              setIsLoading(false);
+            },
+          })
+          : await adapter.query(queryParams, { signal: controller.signal });
         // Stale-response guard: if this effect was superseded (param changed,
         // unmount, etc.) while the await was pending, drop the result so it
         // can't overwrite newer table state. Adapters that honour the signal
         // will already have thrown AbortError; this catches the rest.
-        if (controller.signal.aborted) return;
-        setResult(data);
+        if (controller.signal.aborted) return loaded.data;
+        shownParamsRef.current = queryParams;
+        setResult(loaded);
+        setPendingRows(0);
+        setIsPageComplete(true);
         setIsError(false);
         setError(null);
+        return loaded.data;
       } catch (err) {
-        if (err instanceof Error && err.name === "AbortError") return;
-        if (controller.signal.aborted) return;
-        setIsError(true);
-        setError(err instanceof Error ? err : new Error("Unknown error"));
+        const failure = err instanceof Error ? err : new Error("Unknown error");
+        if (failure.name !== "AbortError" && !controller.signal.aborted) {
+          if (hasPartial) {
+            // Keep the rows already shown; the table offers a retry for the rest.
+            setLoadMoreError(failure);
+          } else {
+            setIsError(true);
+            setError(failure);
+          }
+        }
+        throw failure;
       } finally {
         if (!controller.signal.aborted) {
           setIsLoading(false);
@@ -178,7 +241,10 @@ export function useTableData<T extends Record<string, unknown>>(
       }
     };
 
-    fetchData();
+    const pageData = fetchData();
+    // Errors are already in state; this only stops an "unhandled rejection" when nobody exports.
+    pageData.catch(() => undefined);
+    pageDataRef.current = pageData;
 
     return () => {
       controller.abort();
@@ -186,7 +252,10 @@ export function useTableData<T extends Record<string, unknown>>(
         abortRef.current = null;
       }
     };
-  }, [adapter, adapterRevision, queryParams]);
+  }, [adapter, adapterRevision, queryParams, progressive, idField, retryCount]);
+
+  const retryLoad = useCallback(() => setRetryCount((count) => count + 1), []);
+  const getPageData = useCallback(() => pageDataRef.current, []);
 
   // ─── Validate page when total pages changes ───
   useEffect(() => {
@@ -300,6 +369,11 @@ export function useTableData<T extends Record<string, unknown>>(
     isLoading,
     isError,
     error,
+    pendingRows,
+    isPageComplete,
+    loadMoreError,
+    retryLoad,
+    getPageData,
     page,
     pageSize,
     search,

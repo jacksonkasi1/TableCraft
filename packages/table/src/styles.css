@@ -271,13 +271,20 @@ input[type="week"] {
   color: var(--tc-header-fg, inherit);
 }
 
-/* Sort buttons and checkboxes in the header follow the header text colour. */
-[data-tc-header-theme] [data-slot="table-header"] :is(button, [data-slot="checkbox"]) {
+/* Sort buttons and unchecked checkboxes in the header follow the header text colour. */
+[data-tc-header-theme]
+  [data-slot="table-header"]
+  :is(
+    button:not([data-slot="checkbox"]),
+    [data-slot="checkbox"]:not([data-state="checked"]):not([data-state="indeterminate"])
+  ) {
   color: inherit;
 }
 
 /* Header buttons (sort menu) get a light tint of the header text colour, never the default white accent. */
-[data-tc-header-theme] [data-slot="table-header"] button:is(:hover, [data-state="open"]) {
+[data-tc-header-theme]
+  [data-slot="table-header"]
+  button:not([data-slot="checkbox"]):is(:hover, [data-state="open"]) {
   background-color: var(--tc-header-hover, color-mix(in srgb, currentColor 18%, transparent));
   color: inherit;
 }
@@ -299,20 +306,14 @@ input[type="week"] {
   background-color: var(--tc-header-bg, var(--tc-pinned-bg, var(--background, #fff)));
 }
 
-@media (hover: hover) {
-  [data-slot="table-body"] > [data-slot="table-row"]:hover > [data-pinned] {
-    background-color: var(--tc-row-hover, var(--muted, #f4f4f5));
-  }
-}
-
-/* A row coloured by getRowClassName: pinned cells take the row colour too. */
-[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned] {
+/* Body pinned cells mirror their row (hover, selection, getRowClassName) over an opaque base. */
+[data-slot="table-body"] > [data-slot="table-row"] > [data-pinned] {
   background-color: inherit;
 }
 
 /* The row colour can be missing or translucent: paint it over an opaque base. */
-[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before,
-[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+[data-slot="table-body"] > [data-slot="table-row"] > [data-pinned]::before,
+[data-slot="table-body"] > [data-slot="table-row"] > [data-pinned]::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -320,16 +321,12 @@ input[type="week"] {
   pointer-events: none;
 }
 
-[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before {
+[data-slot="table-body"] > [data-slot="table-row"] > [data-pinned]::before {
   background-color: var(--tc-pinned-bg, var(--background, #fff));
 }
 
-[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+[data-slot="table-body"] > [data-slot="table-row"] > [data-pinned]::after {
   background-color: inherit;
-}
-
-[data-slot="table-body"] > [data-slot="table-row"][data-state="selected"] > [data-pinned] {
-  background-color: var(--muted, #f4f4f5);
 }
 
 /* Soft shadow on the inner edge, so scrolling columns read as tucked under the pinned one. */

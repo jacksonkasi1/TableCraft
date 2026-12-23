@@ -209,6 +209,7 @@ Everything below is off by default. Turn on only what you need.
   adapter={adapter}
   getRowClassName={({ row }) => (row.isLate ? "bg-red-50" : undefined)}
   exportConfig={{
+    entityName: "orders",
     // Export-only column, placed after the first of `after` that is exported
     companionColumns: [{ key: "gst", label: "GST", after: ["amount"] }],
     // One table row -> many file rows (e.g. one per stop)
@@ -251,15 +252,23 @@ Draw only the rows on screen, so pages of 500 or 1,000 rows stay smooth:
 />
 ```
 
-- The table gets its own scroll area (`height`, default 600px) with a sticky header. Selection, select all and export
-  still cover every row on the page.
-- The whole page is still fetched in one request. The TableCraft engine returns at most 100 rows unless you raise
-  `maxPageSize` in the table's pagination config.
+- The table gets its own scroll area (`height`, default 600px) with a sticky header. Selection covers every row
+  on the page, not only the rows drawn.
+- The first 100 rows show at once and the rest load in the background, so nobody waits for the whole page. Turn it off
+  with `virtualization: { progressiveLoading: false }`. It is not used with `rowGrouping` or `getSubRows`.
+- The background rows come in one request when the backend allows that page size. Otherwise the page is split into
+  requests of the backend's limit, at most 3 at a time. The TableCraft engine allows 100 rows per request unless you
+  raise `maxPageSize` in the table's pagination config; raising it to your largest page size is fastest.
+- A split page needs a stable order: sort by a unique column, or rows with equal values can move between requests.
+- Export and select all wait for, or include, the rows that are still loading.
 - Rows leave the DOM when scrolled away, so keep edit state outside the cell. The browser's own find (Ctrl/Cmd+F) only
   sees the rows drawn.
 
 `createTableCraftAdapter({ ..., queryParams: { companyId: "123" } })` sends fixed query params with every table and
 metadata request.
+
+A data column pinned right sits next to Actions. If your Actions cell is wider than its column size (48px by default) and
+column resizing is off, set `--table-actions-width` on a parent element to its real width.
 
 Theme colours and pinned columns need `@import "@tablecraft/table/styles.css";`.
 

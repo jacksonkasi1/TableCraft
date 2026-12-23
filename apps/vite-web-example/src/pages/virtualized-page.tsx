@@ -1,5 +1,6 @@
 // ** import types
 import type { ColumnDef } from "@tanstack/react-table";
+import type { DataAdapter } from "@tablecraft/table";
 
 // ** import core packages
 import { DataTable, createStaticAdapter } from "@tablecraft/table";
@@ -36,7 +37,16 @@ const COLUMNS: ColumnDef<Shipment, unknown>[] = [
   { accessorKey: "weight", header: "Weight (kg)", size: 180 },
 ];
 
-const adapter = createStaticAdapter(SHIPMENTS);
+const staticAdapter = createStaticAdapter(SHIPMENTS);
+
+/** Answers like a real API: the more rows a request asks for, the longer it takes. */
+const adapter: DataAdapter<Shipment> = {
+  ...staticAdapter,
+  async query(params, options) {
+    await new Promise((resolve) => setTimeout(resolve, 150 + params.pageSize));
+    return staticAdapter.query(params, options);
+  },
+};
 
 /** 1,000 rows per page with only the visible rows in the DOM. */
 export function VirtualizedPage() {
@@ -45,7 +55,8 @@ export function VirtualizedPage() {
       <div>
         <h1 className="text-2xl font-bold">Virtualized table</h1>
         <p className="text-muted-foreground">
-          Up to 5,000 rows on one page. Only the rows on screen are drawn.
+          Up to 5,000 rows on one page. The first 100 show at once, the rest load in the
+          background, and only the rows on screen are drawn.
         </p>
       </div>
       <DataTable<Shipment>

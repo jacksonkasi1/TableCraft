@@ -50,6 +50,8 @@ interface DataTableToolbarProps<TData extends ExportableData> {
   clearSelection: () => void;
   getSelectedItems?: () => Promise<TData[]>;
   getAllItems: () => TData[];
+  /** Every row of the current page, waiting for rows that are still loading. */
+  getPageItems?: () => Promise<TData[]>;
   config: TableConfig;
   exportConfig?: ExportConfig<TData>;
   resetColumnSizing?: () => void;
@@ -91,6 +93,7 @@ export function DataTableToolbar<TData extends ExportableData>({
   clearSelection,
   getSelectedItems,
   getAllItems,
+  getPageItems,
   config,
   exportConfig,
   resetColumnSizing,
@@ -297,6 +300,7 @@ export function DataTableToolbar<TData extends ExportableData>({
           <DataTableExport
             table={table}
             data={allItems}
+            getPageItems={getPageItems}
             selectedCount={totalSelectedItems}
             getSelectedItems={getSelectedItems}
             exportConfig={exportConfig}

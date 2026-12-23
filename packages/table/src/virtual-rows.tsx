@@ -5,7 +5,7 @@ import type { Row } from "@tanstack/react-table-v8";
 import type { TableConfig, VirtualizationConfig } from "./types";
 
 // ** import core packages
-import React, { Fragment, useLayoutEffect, useMemo } from "react";
+import React, { Fragment, useCallback, useLayoutEffect, useMemo } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
 /** Virtualization settings with every default filled in. */
@@ -13,6 +13,7 @@ export interface ResolvedVirtualization {
   height: number | string;
   estimateRowHeight: number;
   overscan: number;
+  progressiveLoading: boolean;
 }
 
 const DEFAULT_HEIGHT = 600;
@@ -36,6 +37,7 @@ export function resolveVirtualization(
     height: options.height ?? DEFAULT_HEIGHT,
     estimateRowHeight: positiveOr(options.estimateRowHeight, DEFAULT_ROW_HEIGHT),
     overscan: Math.max(0, options.overscan ?? DEFAULT_OVERSCAN),
+    progressiveLoading: options.progressiveLoading !== false,
   };
 }
 
@@ -67,6 +69,10 @@ interface BodyRowsProps<T> {
   hasDetail: (row: Row<T>) => boolean;
   /** Render the detail row: one `<tr>` that spreads `rowProps`. */
   renderDetail: (row: Row<T>, rowProps?: VirtualRowProps) => React.ReactNode;
+  /** Rows still loading: they keep their place as skeletons, so the scrollbar does not jump. */
+  pendingRows: number;
+  /** Render a loading row: one `<tr>` that spreads `rowProps`. */
+  renderPending: (rowProps: VirtualRowProps) => React.ReactNode;
   virtualization: ResolvedVirtualization | null;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   /** When this changes, a virtualized body goes back to the top. */
@@ -103,6 +109,8 @@ function VirtualRows<T>({
   renderRow,
   hasDetail,
   renderDetail,
+  pendingRows,
+  renderPending,
   virtualization,
   scrollRef,
   columnCount,
@@ -114,25 +122,34 @@ function VirtualRows<T>({
   }, [scrollRef]);
 
   // A detail row is its own item, so each item is exactly one measurable <tr>.
-  const items: VirtualItemData<T>[] = [];
-  rows.forEach((row, rowIndex) => {
-    items.push({ row, rowIndex, isDetail: false });
-    if (hasDetail(row)) items.push({ row, rowIndex, isDetail: true });
-  });
+  // Scrolling re-renders with the same props, so this is only rebuilt when the table changes.
+  const items = useMemo(() => {
+    const list: VirtualItemData<T>[] = [];
+    rows.forEach((row, rowIndex) => {
+      list.push({ row, rowIndex, isDetail: false });
+      if (hasDetail(row)) list.push({ row, rowIndex, isDetail: true });
+    });
+    return list;
+  }, [rows, hasDetail]);
 
   const { height, estimateRowHeight, overscan } = virtualization;
   const initialRect = useMemo(
     () => ({ width: 0, height: typeof height === "number" ? height : 0 }),
     [height],
   );
+  // Must be stable: a new function makes the virtualizer measure every row again.
+  const getItemKey = useCallback(
+    (index: number) => {
+      const item = items[index];
+      return item ? `${item.isDetail ? "detail" : "row"}-${item.row.id}` : `pending-${index}`;
+    },
+    [items],
+  );
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>({
-    count: items.length,
+    count: items.length + pendingRows,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => estimateRowHeight,
-    getItemKey: (index) => {
-      const item = items[index];
-      return item ? `${item.isDetail ? "detail" : "row"}-${item.row.id}` : index;
-    },
+    getItemKey,
     overscan,
     initialRect,
   });
@@ -147,14 +164,15 @@ function VirtualRows<T>({
       <SpacerRow height={before} columnCount={columnCount} />
       {virtualItems.map((virtualItem) => {
         const item = items[virtualItem.index];
-        if (!item) return null;
         const measureProps: VirtualRowProps = {
           ref: virtualizer.measureElement,
           "data-index": virtualItem.index,
         };
         return (
           <Fragment key={virtualItem.key}>
-            {item.isDetail
+            {!item
+              ? renderPending(measureProps)
+              : item.isDetail
               ? renderDetail(item.row, measureProps)
               : renderRow(item.row, item.rowIndex, {
                 ...measureProps,

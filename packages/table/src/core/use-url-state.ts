@@ -229,13 +229,14 @@ export function useUrlState<T>(
       lastSetValue.current = resolvedValue;
       // A column toggle belongs to the current page, even if navigation starts immediately.
       if (immediate) {
+        // An older batched value for this key must not land on top of this one.
+        batchState.pendingUpdates.delete(key);
         const params = getCurrentSearchParams();
         if (areEqual(resolvedValue, defaultValue)) params.delete(key);
         else params.set(key, serialize(resolvedValue));
         setValue(resolvedValue);
         return updateUrlNow(params);
       }
-
 
       batchState.pendingUpdates.set(key, {
         value: resolvedValue,

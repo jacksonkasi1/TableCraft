@@ -36,7 +36,13 @@ import { useAutoColumns } from "./auto/use-auto-columns";
 import { DataTablePagination } from "./pagination";
 import { DataTableToolbar } from "./toolbar";
 import { DataTableResizer } from "./resizer";
-import { BodyRows, resolveVirtualization, skeletonRowCount } from "./virtual-rows";
+import { LoadStatus } from "./load-status";
+import {
+  BodyRows,
+  resolveVirtualization,
+  skeletonRowCount,
+  type VirtualRowProps,
+} from "./virtual-rows";
 import {
   applyPinningChange,
   getPinnedCellProps,
@@ -202,6 +208,10 @@ export function DataTableView<T extends Record<string, unknown>>({
 
   const tableId = tableConfig.columnResizingTableId || "tablecraft-default";
 
+  // ─── Virtualization (opt-in) ───
+  const virtualization = resolveVirtualization(tableConfig.virtualization);
+  const isVirtualized = virtualization !== null;
+
   // ─── Core data hook ───
   const {
     data,
@@ -209,6 +219,11 @@ export function DataTableView<T extends Record<string, unknown>>({
     isLoading,
     isError,
     error,
+    pendingRows,
+    isPageComplete,
+    loadMoreError,
+    retryLoad,
+    getPageData,
     page,
     pageSize,
     search,
@@ -224,7 +239,11 @@ export function DataTableView<T extends Record<string, unknown>>({
     setDateRange,
     setColumnVisibility: setUrlColumnVisibility,
     resetColumnVisibility,
-  } = useTableData(adapter, tableConfig);
+  } = useTableData(adapter, tableConfig, {
+    // Groups and trees need the whole page before their rows can be laid out.
+    progressive: Boolean(virtualization?.progressiveLoading) && !rowGrouping?.length && !getSubRows,
+    idField,
+  });
 
   // ─── Auto-columns from metadata ───
   const {
@@ -284,7 +303,10 @@ export function DataTableView<T extends Record<string, unknown>>({
               (table.getIsAllPageRowsSelected() && !!table.getRowModel().rows.length) ||
               (table.getIsSomePageRowsSelected() && "indeterminate")
             }
-            onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+            onCheckedChange={(value) => {
+              table.toggleAllPageRowsSelected(!!value);
+              selectRestRef.current = !!value && !isPageCompleteRef.current;
+            }}
             aria-label="Select all"
             className="translate-y-[2px]"
           />
@@ -384,6 +406,30 @@ export function DataTableView<T extends Record<string, unknown>>({
 
   // ─── Row selection ───
   const [rowSelection, setRowSelection] = useState<Record<string, boolean>>({});
+
+  // "Select all" while the page is still loading also covers the rows that arrive later.
+  const selectRestRef = useRef(false);
+  const isPageCompleteRef = useRef(isPageComplete);
+  isPageCompleteRef.current = isPageComplete;
+  const handleRowSelectionChange = useCallback(
+    (updater: React.SetStateAction<Record<string, boolean>>) => {
+      selectRestRef.current = false;
+      setRowSelection(updater);
+    },
+    []
+  );
+  useEffect(() => {
+    selectRestRef.current = false;
+  }, [adapter, page, pageSize, search, sortBy, sortOrder, dateRange]);
+  useEffect(() => {
+    if (!selectRestRef.current) return;
+    if (isPageComplete) selectRestRef.current = false;
+    setRowSelection((current) => {
+      const next = { ...current };
+      for (const row of data) next[String(row[idField])] = true;
+      return next;
+    });
+  }, [data, isPageComplete, idField]);
 
   // ─── Expanded state ───
   const [expanded, setExpanded] = useState<ExpandedState>(() => {
@@ -594,6 +640,7 @@ export function DataTableView<T extends Record<string, unknown>>({
   );
 
   const clearSelection = useCallback(() => {
+    selectRestRef.current = false;
     setRowSelection({});
   }, []);
 
@@ -647,6 +694,11 @@ export function DataTableView<T extends Record<string, unknown>>({
   }, [data, rowSelection, totalSelectedItems, adapter, idField, sortBy, sortOrder, flattenTree]);
 
   const getAllItems = useCallback((): T[] => flattenTree(data), [data, flattenTree]);
+  // Export waits for the whole page, not just the rows that have arrived.
+  const getPageItems = useCallback(
+    async (): Promise<T[]> => flattenTree(await getPageData()),
+    [getPageData, flattenTree]
+  );
 
   // ─── Pagination state for TanStack ───
   const pagination = useMemo(
@@ -805,9 +857,6 @@ export function DataTableView<T extends Record<string, unknown>>({
   // ─── Table container ref ───
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
-  // ─── Virtualization (opt-in) ───
-  const virtualization = resolveVirtualization(tableConfig.virtualization);
-  const isVirtualized = virtualization !== null;
   // A new page, sort, search or date range starts at the top.
   const scrollKey = JSON.stringify([page, pageSize, search, sortBy, sortOrder, dateRange]);
 
@@ -882,13 +931,15 @@ export function DataTableView<T extends Record<string, unknown>>({
   const [userPins, setUserPins] = useState<UserPins>(() => (pinningEnabled ? readPins(tableId) : {}));
   const userPinsRef = useRef<UserPins>(userPins);
   userPinsRef.current = userPins;
-  const pinTableIdRef = useRef(tableId);
+  // The table whose saved pins are loaded; null while pinning is off.
+  const pinTableIdRef = useRef(pinningEnabled ? tableId : null);
   useEffect(() => {
-    // A different table id (route change without a remount) loads that table's saved pins.
-    if (pinTableIdRef.current === tableId) return;
-    pinTableIdRef.current = tableId;
-    if (pinningEnabled) setUserPins(readPins(tableId));
-  }, [tableId, pinningEnabled]);
+    // A different table id (route change without a remount), or pinning turned on later, loads the saved pins.
+    const loadedId = pinningEnabled ? tableId : null;
+    if (pinTableIdRef.current === loadedId) return;
+    pinTableIdRef.current = loadedId;
+    if (loadedId !== null) setUserPins(readPins(loadedId));
+  }, [tableId, pinningEnabled, readPins]);
 
   // Opt-in colours, exposed as CSS variables that styles.css reads.
   const theme = tableConfig.theme;
@@ -975,10 +1026,11 @@ export function DataTableView<T extends Record<string, unknown>>({
   const releaseColumnPin = useCallback(
     (columnId: string) => {
       const next = releaseUserPin(userPinsRef.current, columnId);
-      // The freed slot goes back to the configured starting pin, if any.
+      // The freed slot goes back to the configured starting pin, if any. When that is the hidden
+      // column itself it is kept, so the pin returns once the column is shown again.
       for (const side of ["left", "right"] as const) {
         const configured = defaultPinsRef.current;
-        if (!(side in next) && configured && side in configured && configured[side] !== columnId) {
+        if (!(side in next) && configured && side in configured) {
           next[side] = configured[side];
         }
       }
@@ -1014,8 +1066,12 @@ export function DataTableView<T extends Record<string, unknown>>({
     const column = table.getColumn(columnId);
     return column && column.getIsVisible() ? column.getSize() : undefined;
   };
-  const pinProps = (column: { id: string }) =>
-    getPinnedCellProps(column, {
+  // Every cell of a column gets the same props, so work them out once per render.
+  const pinPropsCache = new Map<string, ReturnType<typeof getPinnedCellProps>>();
+  const pinProps = (column: { id: string }) => {
+    const cached = pinPropsCache.get(column.id);
+    if (cached) return cached;
+    const props = getPinnedCellProps(column, {
       enabled: pinningEnabled,
       pinning: columnPinning,
       sizeOf: pinSizeOf,
@@ -1023,6 +1079,9 @@ export function DataTableView<T extends Record<string, unknown>>({
       defaultRightId,
       actionsSize: pinningEnabled && actionsColumnId ? (table.getColumn(actionsColumnId)?.getSize() ?? 48) : undefined,
     });
+    pinPropsCache.set(column.id, props);
+    return props;
+  };
 
   // ─── Table instance ───
   const tableOptions = useMemo(
@@ -1062,7 +1121,7 @@ export function DataTableView<T extends Record<string, unknown>>({
       manualFiltering: true,
       groupedColumnMode: false as const,
       getSubRows: getSubRows ? (row: T) => getSubRows(row) : undefined,
-      onRowSelectionChange: setRowSelection,
+      onRowSelectionChange: handleRowSelectionChange,
       onSortingChange: handleSortingChange,
       onColumnVisibilityChange: setUrlColumnVisibility as (updater: VisibilityState | ((prev: VisibilityState) => VisibilityState)) => void,
       onPaginationChange: handlePaginationChange,
@@ -1451,8 +1510,411 @@ export function DataTableView<T extends Record<string, unknown>>({
     table.getVisibleLeafColumns().length
   );
 
+  const renderSkeletonRow = (rowProps?: VirtualRowProps) => (
+    <tr
+      {...rowProps}
+      data-slot="table-row"
+      className="hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors"
+    >
+      {!hasDataHeaders ? (
+        <td colSpan={Math.max(1, skeletonHeaders.length)} className="p-2">
+          <div className="grid grid-cols-4 gap-4">
+            {[0, 1, 2, 3].map((column) => (
+              <div key={column} data-slot="table-skeleton" aria-hidden="true" />
+            ))}
+          </div>
+        </td>
+      ) : skeletonHeaders.map((header) => {
+        const pin = pinProps(header.column);
+        return (
+          <td
+            key={`skeleton-${header.id}`}
+            data-slot="table-cell"
+            {...pin.attrs}
+            className={cn(
+              "align-middle whitespace-nowrap text-left",
+              header.column.id === "select" || header.column.id === "__expand"
+                ? "px-2 py-2"
+                : "px-4 py-2"
+            )}
+            style={{ ...pin.style, width: header.getSize() }}
+          >
+            <div data-slot="table-skeleton" aria-hidden="true" />
+          </td>
+        );
+      })}
+      {renderResizePlaceholderCell("td")}
+    </tr>
+  );
+
   const bodyRows = table.getRowModel().rows;
   const headerRowCount = table.getHeaderGroups().length;
+
+  const tableScrollBox = (
+    <div
+      ref={tableContainerRef}
+      className={cn(
+        // One box scrolls both ways when virtualized, so header and pinned columns both stick.
+        isVirtualized ? "overflow-auto" : "overflow-y-auto",
+        !tableConfig.removeOuterBorder && "rounded-md border"
+      )}
+      style={virtualization ? { ...themeVars, maxHeight: virtualization.height } : themeVars}
+      data-tc-virtualized={isVirtualized ? "" : undefined}
+      data-tc-header-theme={theme?.headerBackground || theme?.headerForeground || theme?.headerHoverBackground ? "" : undefined}
+      data-tc-row-hover={tableConfig.theme?.rowHoverBackground ? "" : undefined}
+      aria-label="Data table"
+      onKeyDown={
+        tableConfig.enableKeyboardNavigation ? handleKeyDown : undefined
+      }
+    >
+      <div
+        data-slot="table-container"
+        className={cn("relative w-full", !isVirtualized && "overflow-x-auto")}
+      >
+        <table
+          data-slot="table"
+          aria-busy={isTableLoading}
+          aria-rowcount={
+            isVirtualized && !isTableLoading ? headerRowCount + bodyRows.length + pendingRows : undefined
+          }
+          className={cn(
+            "w-full caption-bottom text-sm",
+            tableConfig.enableColumnResizing && "resizable-table"
+          )}
+        >
+          <thead data-slot="table-header" className="[&_tr]:border-b">
+            {table.getHeaderGroups().map((headerGroup) => (
+              <tr
+                key={headerGroup.id}
+                data-slot="table-row"
+                className={cn(
+                  "hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors",
+                  tableConfig.removeOuterBorder && "bg-muted/50"
+                )}
+              >
+                {headerGroup.headers.map((header) => {
+                  const pin = pinProps(header.column);
+                  return (
+                  <th
+                    key={header.id}
+                    {...pin.attrs}
+                    data-slot="table-head"
+                    colSpan={header.colSpan}
+                    scope="col"
+                    className={cn(
+                      "text-foreground h-10 text-left align-middle font-medium whitespace-nowrap relative group/th",
+                      header.column.id === "select" || header.column.id === "__expand"
+                        ? "px-2"
+                        : "px-4"
+                    )}
+                    style={{ ...pin.style, width: header.getSize() }}
+                    data-column-resizing={header.column.getIsResizing() ? "true" : undefined}
+                  >
+                    {header.isPlaceholder
+                      ? null
+                      : flexRender(
+                        header.column.columnDef.header,
+                        header.getContext()
+                      )}
+                    {tableConfig.enableColumnResizing &&
+                      header.column.getCanResize() && (
+                        <DataTableResizer header={header} table={table} />
+                      )}
+                  </th>
+                  );
+                })}
+                {renderResizePlaceholderCell("th")}
+              </tr>
+            ))}
+          </thead>
+
+          <tbody data-slot="table-body" className="[&>tr:last-child]:border-0">
+            {isTableLoading ? (
+              Array.from({ length: skeletonRowCount(pageSize, virtualization) }).map((_, i) => (
+                <React.Fragment key={`loading-${i}`}>{renderSkeletonRow()}</React.Fragment>
+              ))
+            ) : bodyRows.length ? (
+              <BodyRows
+                rows={bodyRows}
+                pendingRows={pendingRows}
+                renderPending={renderSkeletonRow}
+                virtualization={virtualization}
+                scrollRef={tableContainerRef}
+                scrollKey={scrollKey}
+                columnCount={totalVisibleColumns}
+                headerRowCount={headerRowCount}
+                hasDetail={(row) =>
+                  Boolean(renderSubRow) && !row.getIsGrouped() && row.getIsExpanded()}
+                // Master-detail sub-row, only for non-group leaf rows
+                renderDetail={(row, rowProps) => (
+                  <tr {...rowProps} className="bg-muted/30 hover:bg-muted/30 border-b">
+                    <td
+                      colSpan={getVisibleColumnCount(row.getVisibleCells().length)}
+                      className="p-0"
+                    >
+                      {renderSubRow?.({ row: row.original, table: tableContextRef.current })}
+                    </td>
+                  </tr>
+                )}
+                renderRow={(row, rowIndex, rowProps) => {
+                const isGroupRow = row.getIsGrouped();
+                const visibleCells = row.getVisibleCells();
+
+                // Group label always renders in the first non-system column so the
+                // chevron + value appear at column 0 regardless of grouping key.
+                const firstDataCellId = isGroupRow
+                  ? (visibleCells.find(
+                      c => c.column.id !== "select" && c.column.id !== "__expand" && c.column.id !== "__actions"
+                    )?.id ?? null)
+                  : null;
+
+                // First data cell of leaf rows — only this cell gets depth indentation.
+                const firstLeafDataCellId = !isGroupRow
+                  ? (visibleCells.find(
+                      c => c.column.id !== "select" && c.column.id !== "__expand" && c.column.id !== "__actions"
+                    )?.id ?? null)
+                  : null;
+
+                const customRowClass = isGroupRow
+                  ? undefined
+                  : getRowClassName?.({ row: row.original, index: rowIndex, rows: data });
+                return (
+                    <tr
+                      {...rowProps}
+                      id={`row-${rowIndex}`}
+                      data-slot="table-row"
+                      data-tc-row-class={customRowClass ? "" : undefined}
+                      data-row-index={rowIndex}
+                      data-state={row.getIsSelected() ? "selected" : undefined}
+                      data-group-row={isGroupRow ? "true" : undefined}
+                      data-depth={isGroupRow ? String(row.depth) : undefined}
+                      tabIndex={isGroupRow ? -1 : 0}
+                      aria-selected={isGroupRow ? undefined : row.getIsSelected()}
+                      aria-expanded={undefined}
+                      className={cn(
+                        "border-b transition-colors",
+                        isGroupRow
+                          ? "hover:bg-muted/60 cursor-pointer"
+                          : "hover:bg-muted/50 data-[state=selected]:bg-muted",
+                        onRowClick && !isGroupRow ? "cursor-pointer" : undefined,
+                        customRowClass,
+                      )}
+                      onClick={(event) => {
+                        if (isGroupRow) {
+                          return;
+                        }
+                        if (isInteractiveTarget(event.target)) {
+                          return;
+                        }
+                        if (tableConfig.enableClickRowSelect) {
+                          row.toggleSelected();
+                        }
+                        if (onRowClick) {
+                          handleRowClick(event, row.original, rowIndex);
+                        }
+                      }}
+                      style={{
+                        cursor: isGroupRow || onRowClick ? "pointer" : undefined,
+                      }}
+                    >
+                      {visibleCells.map((cell) => {
+                        const isSystemCol =
+                          cell.column.id === "select" ||
+                          cell.column.id === "__expand" ||
+                          cell.column.id === "__actions";
+
+                        const isFirstDataCell =
+                          cell.id === firstDataCellId || cell.id === firstLeafDataCellId;
+                        const pin = pinProps(cell.column);
+
+                        // \u2500\u2500 Group rows \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+                        if (isGroupRow) {
+                          // Placeholder cells that are not the target first-data cell \u2192 empty
+                          if (cell.getIsPlaceholder() && !isFirstDataCell) {
+                            return (
+                              <td
+                                key={cell.id}
+                                data-slot="table-cell"
+                                {...pin.attrs}
+                                style={{ ...pin.style, width: cell.column.getSize() }}
+                              />
+                            );
+                          }
+
+                          // First data cell \u2192 render the group label here, always
+                          if (isFirstDataCell) {
+                            const leafCount = row.getLeafRows().length;
+                            const groupValue = row.groupingValue;
+                            const defaultGroupContent = (
+                              <>
+                                <span className="font-medium text-foreground">
+                                  {String(groupValue ?? "\u2014")}
+                                </span>
+                                <GroupRowBadge count={leafCount} />
+                              </>
+                            );
+                            const customGroupContent = rowGroupingConfig?.renderGroupCell
+                              ? rowGroupingConfig.renderGroupCell({
+                                  columnId: row.groupingColumnId ?? "",
+                                  value: groupValue,
+                                  leafRowCount: leafCount,
+                                })
+                              : null;
+
+                            return (
+                              <td
+                                key={cell.id}
+                                data-slot="table-cell"
+                                className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
+                                {...pin.attrs}
+                                style={{
+                                  ...pin.style,
+                                  width: cell.column.getSize(),
+                                  paddingLeft: `${16 + row.depth * 20}px`,
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className="flex items-center gap-1.5 text-left"
+                                  aria-expanded={row.getIsExpanded()}
+                                  aria-label={`${row.getIsExpanded() ? "Collapse" : "Expand"} group ${String(groupValue ?? "")}`}
+                                  onClick={() => row.toggleExpanded()}
+                                >
+                                  <GroupRowChevron isExpanded={row.getIsExpanded()} />
+                                  {customGroupContent != null ? customGroupContent : defaultGroupContent}
+                                </button>
+                              </td>
+                            );
+                          }
+
+                          // Aggregated value cells (e.g. salary sum/mean)
+                          if (cell.getIsAggregated()) {
+                            return (
+                              <td
+                                key={cell.id}
+                                data-slot="table-cell"
+                                className={cn(
+                                  "align-middle whitespace-nowrap text-left",
+                                  isSystemCol ? "px-2 py-2" : "px-4 py-2 truncate max-w-0"
+                                )}
+                                {...pin.attrs}
+                                style={{ ...pin.style, width: cell.column.getSize() }}
+                              >
+                                {flexRender(
+                                  cell.column.columnDef.aggregatedCell ?? cell.column.columnDef.cell,
+                                  cell.getContext()
+                                )}
+                              </td>
+                            );
+                          }
+
+                          // System columns (select checkbox etc.) and remaining cells \u2192 render normally
+                          return (
+                            <td
+                              key={cell.id}
+                              data-slot="table-cell"
+                              className={cn(
+                                "align-middle whitespace-nowrap text-left",
+                                cell.column.id === "select" || cell.column.id === "__expand"
+                                  ? "px-2 py-2"
+                                  : cell.column.id === "__actions"
+                                    ? "w-12 px-2 py-2"
+                                    : "px-4 py-2 truncate max-w-0"
+                              )}
+                              {...pin.attrs}
+                              style={{ ...pin.style, width: cell.column.getSize() }}
+                              data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
+                              onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
+                            >
+                              {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                            </td>
+                          );
+                        }
+
+                        // \u2500\u2500 Leaf rows \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
+                        // Placeholder cells (grouped columns become empty in leaf rows)
+                        if (cell.getIsPlaceholder()) {
+                          return (
+                            <td
+                              key={cell.id}
+                              data-slot="table-cell"
+                              {...pin.attrs}
+                              style={{ ...pin.style, width: cell.column.getSize() }}
+                            />
+                          );
+                        }
+
+                        // Tree-expandable rows: first data cell gets chevron + depth indent
+                        if (isFirstDataCell && row.getCanExpand() && !renderSubRow) {
+                          return (
+                            <td
+                              key={cell.id}
+                              data-slot="table-cell"
+                              className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
+                              {...pin.attrs}
+                              style={{
+                                ...pin.style,
+                                width: cell.column.getSize(),
+                                paddingLeft: `${16 + row.depth * 20}px`,
+                              }}
+                            >
+                              <span className="flex items-center gap-1.5">
+                                <ExpandIcon row={row} />
+                                {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                              </span>
+                            </td>
+                          );
+                        }
+
+                        return (
+                          <td
+                            key={cell.id}
+                            data-slot="table-cell"
+                            className={cn(
+                              "align-middle whitespace-nowrap text-left",
+                              cell.column.id === "select" || cell.column.id === "__expand"
+                                ? "px-2 py-2"
+                                : cell.column.id === "__actions"
+                                  ? "w-12 px-2 py-2"
+                                  : "px-4 py-2 truncate max-w-0"
+                            )}
+                            {...pin.attrs}
+                            style={{
+                              ...pin.style,
+                              width: cell.column.getSize(),
+                              // Depth indent only on the first data cell of nested leaf rows
+                              paddingLeft: isFirstDataCell && row.depth > 0
+                                ? `${16 + row.depth * 20}px`
+                                : undefined,
+                            }}
+                            data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
+                            onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
+                          >
+                            {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          </td>
+                        );
+                      })}
+                      {renderResizePlaceholderCell("td")}
+                    </tr>
+                );
+                }}
+              />
+            ) : (
+              <tr data-slot="table-row">
+                <td
+                  data-slot="table-cell"
+                  colSpan={totalVisibleColumns}
+                  className="h-24 text-center text-muted-foreground"
+                >
+                  No results.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 
   return (
     <div className={cn("space-y-4", className)}>
@@ -1467,6 +1929,9 @@ export function DataTableView<T extends Record<string, unknown>>({
           clearSelection={clearSelection}
           getSelectedItems={getSelectedItems as () => Promise<ExportableData[]>}
           getAllItems={getAllItems as () => ExportableData[]}
+          getPageItems={isPageComplete
+            ? undefined
+            : getPageItems as unknown as () => Promise<ExportableData[]>}
           config={effectiveConfig}
           exportConfig={exportConfig as unknown as ExportConfig<ExportableData>}
           resetColumnSizing={resetColumnWidths}
@@ -1485,397 +1950,21 @@ export function DataTableView<T extends Record<string, unknown>>({
         />
       )}
 
-      <div
-        ref={tableContainerRef}
-        className={cn(
-          // One box scrolls both ways when virtualized, so header and pinned columns both stick.
-          isVirtualized ? "overflow-auto" : "overflow-y-auto",
-          !tableConfig.removeOuterBorder && "rounded-md border"
-        )}
-        style={virtualization ? { ...themeVars, maxHeight: virtualization.height } : themeVars}
-        data-tc-virtualized={isVirtualized ? "" : undefined}
-        data-tc-header-theme={tableConfig.theme?.headerBackground || tableConfig.theme?.headerForeground ? "" : undefined}
-        data-tc-row-hover={tableConfig.theme?.rowHoverBackground ? "" : undefined}
-        aria-label="Data table"
-        onKeyDown={
-          tableConfig.enableKeyboardNavigation ? handleKeyDown : undefined
-        }
-      >
-        <div
-          data-slot="table-container"
-          className={cn("relative w-full", !isVirtualized && "overflow-x-auto")}
-        >
-          <table
-            data-slot="table"
-            aria-busy={isTableLoading}
-            aria-rowcount={
-              isVirtualized && !isTableLoading ? headerRowCount + bodyRows.length : undefined
-            }
-            className={cn(
-              "w-full caption-bottom text-sm",
-              tableConfig.enableColumnResizing && "resizable-table"
-            )}
-          >
-            <thead data-slot="table-header" className="[&_tr]:border-b">
-              {table.getHeaderGroups().map((headerGroup) => (
-                <tr
-                  key={headerGroup.id}
-                  data-slot="table-row"
-                  className={cn(
-                    "hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors",
-                    tableConfig.removeOuterBorder && "bg-muted/50"
-                  )}
-                >
-                  {headerGroup.headers.map((header) => {
-                    const pin = pinProps(header.column);
-                    return (
-                    <th
-                      key={header.id}
-                      {...pin.attrs}
-                      data-slot="table-head"
-                      colSpan={header.colSpan}
-                      scope="col"
-                      className={cn(
-                        "text-foreground h-10 text-left align-middle font-medium whitespace-nowrap relative group/th",
-                        header.column.id === "select" || header.column.id === "__expand"
-                          ? "px-2"
-                          : "px-4"
-                      )}
-                      style={{ ...pin.style, width: header.getSize() }}
-                      data-column-resizing={header.column.getIsResizing() ? "true" : undefined}
-                    >
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(
-                          header.column.columnDef.header,
-                          header.getContext()
-                        )}
-                      {tableConfig.enableColumnResizing &&
-                        header.column.getCanResize() && (
-                          <DataTableResizer header={header} table={table} />
-                        )}
-                    </th>
-                    );
-                  })}
-                  {renderResizePlaceholderCell("th")}
-                </tr>
-              ))}
-            </thead>
-
-            <tbody data-slot="table-body" className="[&>tr:last-child]:border-0">
-              {isTableLoading ? (
-                Array.from({ length: skeletonRowCount(pageSize, virtualization) }).map((_, i) => (
-                  <tr
-                    key={`loading-${i}`}
-                    data-slot="table-row"
-                    className="hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors"
-                  >
-                    {!hasDataHeaders ? (
-                      <td colSpan={Math.max(1, skeletonHeaders.length)} className="p-2">
-                        <div className="grid grid-cols-4 gap-4">
-                          {[0, 1, 2, 3].map((column) => (
-                            <div key={column} data-slot="table-skeleton" aria-hidden="true" />
-                          ))}
-                        </div>
-                      </td>
-                    ) : skeletonHeaders.map((header) => (
-                      <td
-                        key={`skeleton-${i}-${header.id}`}
-                        data-slot="table-cell"
-                        {...pinProps(header.column).attrs}
-                        className={cn(
-                          "align-middle whitespace-nowrap text-left",
-                          header.column.id === "select" || header.column.id === "__expand"
-                            ? "px-2 py-2"
-                            : "px-4 py-2"
-                        )}
-                        style={{ ...pinProps(header.column).style, width: header.getSize() }}
-                      >
-                        <div data-slot="table-skeleton" aria-hidden="true" />
-                      </td>
-                    ))}
-                    {renderResizePlaceholderCell("td")}
-                  </tr>
-                ))
-              ) : bodyRows.length ? (
-                <BodyRows
-                  rows={bodyRows}
-                  virtualization={virtualization}
-                  scrollRef={tableContainerRef}
-                  scrollKey={scrollKey}
-                  columnCount={totalVisibleColumns}
-                  headerRowCount={headerRowCount}
-                  hasDetail={(row) =>
-                    Boolean(renderSubRow) && !row.getIsGrouped() && row.getIsExpanded()}
-                  // Master-detail sub-row, only for non-group leaf rows
-                  renderDetail={(row, rowProps) => (
-                    <tr {...rowProps} className="bg-muted/30 hover:bg-muted/30 border-b">
-                      <td
-                        colSpan={getVisibleColumnCount(row.getVisibleCells().length)}
-                        className="p-0"
-                      >
-                        {renderSubRow?.({ row: row.original, table: tableContextRef.current })}
-                      </td>
-                    </tr>
-                  )}
-                  renderRow={(row, rowIndex, rowProps) => {
-                  const isGroupRow = row.getIsGrouped();
-                  const visibleCells = row.getVisibleCells();
-
-                  // Group label always renders in the first non-system column so the
-                  // chevron + value appear at column 0 regardless of grouping key.
-                  const firstDataCellId = isGroupRow
-                    ? (visibleCells.find(
-                        c => c.column.id !== "select" && c.column.id !== "__expand" && c.column.id !== "__actions"
-                      )?.id ?? null)
-                    : null;
-
-                  // First data cell of leaf rows — only this cell gets depth indentation.
-                  const firstLeafDataCellId = !isGroupRow
-                    ? (visibleCells.find(
-                        c => c.column.id !== "select" && c.column.id !== "__expand" && c.column.id !== "__actions"
-                      )?.id ?? null)
-                    : null;
-
-                  const customRowClass = isGroupRow
-                    ? undefined
-                    : getRowClassName?.({ row: row.original, index: rowIndex, rows: data });
-                  return (
-                      <tr
-                        {...rowProps}
-                        id={`row-${rowIndex}`}
-                        data-slot="table-row"
-                        data-tc-row-class={customRowClass ? "" : undefined}
-                        data-row-index={rowIndex}
-                        data-state={row.getIsSelected() ? "selected" : undefined}
-                        data-group-row={isGroupRow ? "true" : undefined}
-                        data-depth={isGroupRow ? String(row.depth) : undefined}
-                        tabIndex={isGroupRow ? -1 : 0}
-                        aria-selected={isGroupRow ? undefined : row.getIsSelected()}
-                        aria-expanded={undefined}
-                        className={cn(
-                          "border-b transition-colors",
-                          isGroupRow
-                            ? "hover:bg-muted/60 cursor-pointer"
-                            : "hover:bg-muted/50 data-[state=selected]:bg-muted",
-                          onRowClick && !isGroupRow ? "cursor-pointer" : undefined,
-                          customRowClass,
-                        )}
-                        onClick={(event) => {
-                          if (isGroupRow) {
-                            return;
-                          }
-                          if (isInteractiveTarget(event.target)) {
-                            return;
-                          }
-                          if (tableConfig.enableClickRowSelect) {
-                            row.toggleSelected();
-                          }
-                          if (onRowClick) {
-                            handleRowClick(event, row.original, rowIndex);
-                          }
-                        }}
-                        style={{
-                          cursor: isGroupRow || onRowClick ? "pointer" : undefined,
-                        }}
-                      >
-                        {visibleCells.map((cell) => {
-                          const isSystemCol =
-                            cell.column.id === "select" ||
-                            cell.column.id === "__expand" ||
-                            cell.column.id === "__actions";
-
-                          const isFirstDataCell =
-                            cell.id === firstDataCellId || cell.id === firstLeafDataCellId;
-                          const pin = pinProps(cell.column);
-
-                          // \u2500\u2500 Group rows \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-                          if (isGroupRow) {
-                            // Placeholder cells that are not the target first-data cell \u2192 empty
-                            if (cell.getIsPlaceholder() && !isFirstDataCell) {
-                              return (
-                                <td
-                                  key={cell.id}
-                                  data-slot="table-cell"
-                                  {...pin.attrs}
- style={{ ...pin.style, width: cell.column.getSize() }}
-                                />
-                              );
-                            }
-
-                            // First data cell \u2192 render the group label here, always
-                            if (isFirstDataCell) {
-                              const leafCount = row.getLeafRows().length;
-                              const groupValue = row.groupingValue;
-                              const defaultGroupContent = (
-                                <>
-                                  <span className="font-medium text-foreground">
-                                    {String(groupValue ?? "\u2014")}
-                                  </span>
-                                  <GroupRowBadge count={leafCount} />
-                                </>
-                              );
-                              const customGroupContent = rowGroupingConfig?.renderGroupCell
-                                ? rowGroupingConfig.renderGroupCell({
-                                    columnId: row.groupingColumnId ?? "",
-                                    value: groupValue,
-                                    leafRowCount: leafCount,
-                                  })
-                                : null;
-
-                              return (
-                                <td
-                                  key={cell.id}
-                                  data-slot="table-cell"
-                                  className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
-                                  {...pin.attrs}
-                                  style={{
-                                    ...pin.style,
-                                    width: cell.column.getSize(),
-                                    paddingLeft: `${16 + row.depth * 20}px`,
-                                  }}
-                                >
-                                  <button
-                                    type="button"
-                                    className="flex items-center gap-1.5 text-left"
-                                    aria-expanded={row.getIsExpanded()}
-                                    aria-label={`${row.getIsExpanded() ? "Collapse" : "Expand"} group ${String(groupValue ?? "")}`}
-                                    onClick={() => row.toggleExpanded()}
-                                  >
-                                    <GroupRowChevron isExpanded={row.getIsExpanded()} />
-                                    {customGroupContent != null ? customGroupContent : defaultGroupContent}
-                                  </button>
-                                </td>
-                              );
-                            }
-
-                            // Aggregated value cells (e.g. salary sum/mean)
-                            if (cell.getIsAggregated()) {
-                              return (
-                                <td
-                                  key={cell.id}
-                                  data-slot="table-cell"
-                                  className={cn(
-                                    "align-middle whitespace-nowrap text-left",
-                                    isSystemCol ? "px-2 py-2" : "px-4 py-2 truncate max-w-0"
-                                  )}
-                                  {...pin.attrs}
- style={{ ...pin.style, width: cell.column.getSize() }}
-                                >
-                                  {flexRender(
-                                    cell.column.columnDef.aggregatedCell ?? cell.column.columnDef.cell,
-                                    cell.getContext()
-                                  )}
-                                </td>
-                              );
-                            }
-
-                            // System columns (select checkbox etc.) and remaining cells \u2192 render normally
-                            return (
-                              <td
-                                key={cell.id}
-                                data-slot="table-cell"
-                                className={cn(
-                                  "align-middle whitespace-nowrap text-left",
-                                  cell.column.id === "select" || cell.column.id === "__expand"
-                                    ? "px-2 py-2"
-                                    : cell.column.id === "__actions"
-                                      ? "w-12 px-2 py-2"
-                                      : "px-4 py-2 truncate max-w-0"
-                                )}
-                                {...pin.attrs}
- style={{ ...pin.style, width: cell.column.getSize() }}
-                                data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
-                                onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
-                              >
-                                {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                              </td>
-                            );
-                          }
-
-                          // \u2500\u2500 Leaf rows \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-                          // Placeholder cells (grouped columns become empty in leaf rows)
-                          if (cell.getIsPlaceholder()) {
-                            return (
-                              <td
-                                key={cell.id}
-                                data-slot="table-cell"
-                                {...pin.attrs}
- style={{ ...pin.style, width: cell.column.getSize() }}
-                              />
-                            );
-                          }
-
-                          // Tree-expandable rows: first data cell gets chevron + depth indent
-                          if (isFirstDataCell && row.getCanExpand() && !renderSubRow) {
-                            return (
-                              <td
-                                key={cell.id}
-                                data-slot="table-cell"
-                                className="align-middle whitespace-nowrap text-left px-4 py-2 truncate max-w-0"
-                                {...pin.attrs}
-                                style={{
-                                  ...pin.style,
-                                  width: cell.column.getSize(),
-                                  paddingLeft: `${16 + row.depth * 20}px`,
-                                }}
-                              >
-                                <span className="flex items-center gap-1.5">
-                                  <ExpandIcon row={row} />
-                                  {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                                </span>
-                              </td>
-                            );
-                          }
-
-                          return (
-                            <td
-                              key={cell.id}
-                              data-slot="table-cell"
-                              className={cn(
-                                "align-middle whitespace-nowrap text-left",
-                                cell.column.id === "select" || cell.column.id === "__expand"
-                                  ? "px-2 py-2"
-                                  : cell.column.id === "__actions"
-                                    ? "w-12 px-2 py-2"
-                                    : "px-4 py-2 truncate max-w-0"
-                              )}
-                              {...pin.attrs}
-                              style={{
-                                ...pin.style,
-                                width: cell.column.getSize(),
-                                // Depth indent only on the first data cell of nested leaf rows
-                                paddingLeft: isFirstDataCell && row.depth > 0
-                                  ? `${16 + row.depth * 20}px`
-                                  : undefined,
-                              }}
-                              data-table-copy-ignore={isSystemCol || cell.column.id === "actions" ? "" : undefined}
-                              onClick={isSystemCol ? (e) => e.stopPropagation() : undefined}
-                            >
-                              {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                            </td>
-                          );
-                        })}
-                        {renderResizePlaceholderCell("td")}
-                      </tr>
-                  );
-                  }}
-                />
-              ) : (
-                <tr data-slot="table-row">
-                  <td
-                    data-slot="table-cell"
-                    colSpan={totalVisibleColumns}
-                    className="h-24 text-center text-muted-foreground"
-                  >
-                    No results.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+      {isVirtualized ? (
+        <div className="relative">
+          {tableScrollBox}
+          {!isPageComplete && !isTableLoading && !isError && (
+            <LoadStatus
+              loadedRows={data.length}
+              pendingRows={pendingRows}
+              error={loadMoreError}
+              onRetry={retryLoad}
+            />
+          )}
         </div>
-      </div>
+      ) : (
+        tableScrollBox
+      )}
 
       {tableConfig.enablePagination && (
         <DataTablePagination

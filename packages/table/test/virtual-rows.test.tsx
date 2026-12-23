@@ -2,7 +2,7 @@
 
 // ** import types
 import type { ColumnDef } from "@tanstack/react-table-v8";
-import type { TableConfig } from "../src/types";
+import type { DataAdapter, TableConfig } from "../src/types";
 
 // ** import core packages
 import React, { act } from "react";
@@ -93,12 +93,17 @@ describe("virtualization settings", () => {
     expect(resolveVirtualization(false)).toBeNull();
     expect(resolveVirtualization({ enabled: false, height: 300 })).toBeNull();
     expect(resolveVirtualization(true))
-      .toEqual({ height: 600, estimateRowHeight: 41, overscan: 10 });
+      .toEqual({ height: 600, estimateRowHeight: 41, overscan: 10, progressiveLoading: true });
   });
 
   it("draws only enough skeleton rows to fill the scroll area", () => {
     expect(skeletonRowCount(1000, null)).toBe(1000);
-    const settings = { height: 400, estimateRowHeight: 40, overscan: 5 };
+    const settings = {
+      height: 400,
+      estimateRowHeight: 40,
+      overscan: 5,
+      progressiveLoading: true,
+    };
     expect(skeletonRowCount(1000, settings)).toBe(10);
     expect(skeletonRowCount(5, settings)).toBe(5);
     expect(skeletonRowCount(1000, { ...settings, height: "70vh" })).toBe(20);
@@ -157,6 +162,59 @@ describe.each([
       (container.querySelector('[aria-label="Select all"]') as HTMLElement).click();
     });
     expect(onSelection).toHaveBeenLastCalledWith(1000);
+  });
+
+  it("shows the first rows while the rest of the page loads", async () => {
+    let finish: () => void = () => undefined;
+    let fail = false;
+    const onSelection = vi.fn();
+    const slowAdapter: DataAdapter<TestRow> = {
+      ...adapter,
+      async query(params, options) {
+        if (params.pageSize > 100) {
+          await new Promise<void>((resolve) => { finish = resolve; });
+          if (fail) throw new Error("offline");
+        }
+        return adapter.query(params, options);
+      },
+    };
+    const container = await render(
+      <DataTable
+        adapter={slowAdapter}
+        columns={COLUMNS}
+        config={{ ...CONFIG, enableToolbar: true, enableRowSelection: true }}
+        renderToolbar={({ totalSelected }) => {
+          onSelection(totalSelected);
+          return null;
+        }}
+      />,
+    );
+    expect(drawnRows(container)[0]?.textContent).toContain("Row 0");
+    // The rows still loading already have their place in the scroll area.
+    expect(container.querySelector("table")?.getAttribute("aria-rowcount")).toBe("1001");
+    expect(container.querySelector("[role='status']")?.textContent).toContain("100");
+
+    await act(async () => {
+      (container.querySelector('[aria-label="Select all"]') as HTMLElement).click();
+    });
+    expect(onSelection).toHaveBeenLastCalledWith(100);
+
+    fail = true;
+    await act(async () => finish());
+    await settle();
+    expect(drawnRows(container)[0]?.textContent).toContain("Row 0");
+    const retry = container.querySelector("[role='alert'] button") as HTMLElement;
+    expect(retry).not.toBeNull();
+
+    fail = false;
+    await act(async () => retry.click());
+    await settle();
+    await act(async () => finish());
+    await settle();
+    expect(container.querySelector("[role='alert']")).toBeNull();
+    expect(onSelection).toHaveBeenLastCalledWith(1000);
+    await scrollTo(container, 500 * ROW_HEIGHT);
+    expect(drawnRows(container).some((row) => row.textContent?.includes("Row 500"))).toBe(true);
   });
 
   it("opens a detail row as its own measured row", async () => {

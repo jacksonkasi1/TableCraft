@@ -237,7 +237,7 @@ export interface TableConfig {
   /**
    * Opt-in: the View menu can pin ONE data column on the left and ONE on the right (TanStack column pinning). The
    * selection checkbox stays first on the left and Actions last on the right. The choice is saved per user and table
-   * (`columnResizingTableId`) in localStorage. Default: first data column left, nothing on the right.
+   * (`columnResizingTableId`) in localStorage. See `defaultPins` for what is pinned at first.
    */
   enableColumnPinning?: boolean;
   /** With pinning on: keep the checkbox (and expand) column pinned left. Default `true`. */
@@ -298,6 +298,11 @@ export interface VirtualizationConfig {
   estimateRowHeight?: number;
   /** Extra rows drawn above and below the visible ones. Default `10`. */
   overscan?: number;
+  /**
+   * Show the first 100 rows of a larger page at once and load the rest in the background, within
+   * the backend's page size limit. Not used with `rowGrouping` or `getSubRows`. Default `true`.
+   */
+  progressiveLoading?: boolean;
 }
 
 export type StartToolbarPlacement = 'before-search' | 'after-search' | 'after-date';
