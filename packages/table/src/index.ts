@@ -82,6 +82,7 @@ export { hiddenColumns, defaultColumnOrder } from "./types";
 // ─── Types ───
 export type {
   TableConfig,
+  TableTheme,
   QueryParams,
   QueryResult,
   DataAdapter,
@@ -110,3 +111,18 @@ export type {
 } from "./types";
 
 export { defineColumnOverrides, defineExportConfig } from "./types";
+
+// ─── Column pinning (View menu: one left, one right) ───
+export {
+  applyPinningChange,
+  columnPinningStorageKey,
+  getPinnedCellProps,
+  isActionsColumnId,
+  orderedVisibleDataIds,
+  pinUserChoice,
+  readUserPins,
+  releaseUserPin,
+  resolveColumnPinning,
+  writeUserPins,
+} from "./utils/column-pinning";
+export type { UserPins, PinnedCellProps, PinnedSides } from "./utils/column-pinning";

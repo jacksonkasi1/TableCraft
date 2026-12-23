@@ -43,7 +43,7 @@ export function DataTablePagination<TData>({
   const selectSize = size === "sm" ? "h-8" : size === "lg" ? "h-10" : "h-9";
 
   return (
-    <div className="flex w-full flex-col items-center justify-between gap-4 overflow-auto px-2 py-1 sm:flex-row sm:gap-8">
+    <div data-slot="table-pagination" className="flex w-full flex-col items-center justify-between gap-4 overflow-auto px-2 py-1 sm:flex-row sm:gap-8">
       <div className="flex-1 text-sm text-muted-foreground">
         {totalSelectedItems} of {totalItems} row(s) selected.
       </div>

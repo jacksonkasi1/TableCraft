@@ -14,6 +14,13 @@ function useDebounce<T>(value: T, delay: number): T {
   return debouncedValue;
 }
 
+function isValidSizingMap(value: unknown): value is ColumnSizingState {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  return Object.values(value as Record<string, unknown>).every(
+    (size) => typeof size === "number" && Number.isFinite(size) && size > 0
+  );
+}
+
 /**
  * Custom hook to manage table column sizing with localStorage persistence.
  */
@@ -23,6 +30,7 @@ export function useTableColumnResize(
 ) {
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({});
   const initialLoadComplete = useRef(false);
+  const loadedTableIdRef = useRef<string | null>(null);
   const userChangedSizes = useRef(false);
   const prevSizingRef = useRef<ColumnSizingState>({});
   const debouncedColumnSizing = useDebounce(columnSizing, 300);
@@ -51,23 +59,35 @@ export function useTableColumnResize(
     []
   );
 
-  // Load saved sizes from localStorage on mount
+  // Load saved sizes from localStorage on mount or when tableId changes
   useEffect(() => {
-    if (enableResizing && !initialLoadComplete.current) {
-      try {
-        const savedSizing = localStorage.getItem(
-          `table-column-sizing-${tableId}`
-        );
-        if (savedSizing) {
-          const parsed = JSON.parse(savedSizing);
+    if (!enableResizing) return;
+    if (initialLoadComplete.current && loadedTableIdRef.current === tableId) return;
+    loadedTableIdRef.current = tableId;
+    userChangedSizes.current = false;
+    try {
+      const savedSizing = localStorage.getItem(
+        `table-column-sizing-${tableId}`
+      );
+      if (savedSizing) {
+        const parsed = JSON.parse(savedSizing);
+        if (isValidSizingMap(parsed)) {
           setColumnSizing(parsed);
           prevSizingRef.current = parsed;
+        } else {
+          setColumnSizing({});
+          prevSizingRef.current = {};
         }
-      } catch (error) {
-        console.warn("Failed to load saved column sizing:", error);
-      } finally {
-        initialLoadComplete.current = true;
+      } else {
+        setColumnSizing({});
+        prevSizingRef.current = {};
       }
+    } catch (error) {
+      console.warn("Failed to load saved column sizing:", error);
+      setColumnSizing({});
+      prevSizingRef.current = {};
+    } finally {
+      initialLoadComplete.current = true;
     }
   }, [tableId, enableResizing]);
 
@@ -89,10 +109,10 @@ export function useTableColumnResize(
     }
   }, [debouncedColumnSizing, tableId, enableResizing]);
 
-  const resetColumnSizing = useCallback(() => {
-    setColumnSizing({});
-    userChangedSizes.current = true;
-    prevSizingRef.current = {};
+  const resetColumnSizing = useCallback((defaultSizes: ColumnSizingState = {}) => {
+    userChangedSizes.current = false;
+    prevSizingRef.current = defaultSizes;
+    setColumnSizing(defaultSizes);
 
     if (enableResizing) {
       try {

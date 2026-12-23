@@ -4,6 +4,12 @@ import type { ReactNode } from "react";
 declare module "@tanstack/react-table-v8" {
   interface TableMeta<TData extends RowData> {
     isLoadingColumns?: boolean;
+    /** Hiding a pinned column calls this so that pin slot returns to its default (View menu). */
+    releaseColumnPin?: (columnId: string) => void;
+    /** View menu "Pin left / Pin right / Unpin" (works the same on TanStack v8 and v9). */
+    pinColumn?: (columnId: string, side: "left" | "right" | false) => void;
+    /** Which side a column is pinned to. */
+    getPinnedSide?: (columnId: string) => "left" | "right" | false;
   }
 }
 
@@ -174,7 +180,23 @@ export interface TableGroupingAPI {
 // Table Configuration
 // ─────────────────────────────────────────────
 
+/** Colours for the table. Every key is optional. */
+export interface TableTheme {
+  /** Header row background. */
+  headerBackground?: string;
+  /** Header text and icon colour. */
+  headerForeground?: string;
+  /** Header button (sort menu) background on hover. Default: a light tint of the header text colour. */
+  headerHoverBackground?: string;
+  /** Body row background on hover. */
+  rowHoverBackground?: string;
+  /** Background of pinned body cells (they must be opaque while the table scrolls). Default: `var(--background)`. */
+  pinnedBackground?: string;
+}
+
 export interface TableConfig {
+  /** Optional controls inside the Table Settings popover. */
+  settingsContent?: React.ReactNode;
   /** Default expanded state for rows */
   defaultExpanded?: boolean | Record<string, boolean>;
   /** Enable/disable row selection checkboxes */
@@ -201,10 +223,37 @@ export interface TableConfig {
   enableToolbar: boolean;
   /** Removes the outer border and rounded corners from the table wrapper (useful for nested sub-tables) */
   removeOuterBorder?: boolean;
+  /**
+   * Opt-in colours. Any CSS colour or `var(--x)`; unset keys keep the default look.
+   * @example { headerBackground: 'var(--primary)', headerForeground: '#fff' }
+   */
+  theme?: TableTheme;
   /** Size variant for buttons/inputs: 'sm' | 'default' | 'lg' */
   size: "sm" | "default" | "lg";
   /** Unique ID for storing column sizing in localStorage */
   columnResizingTableId?: string;
+  /** Opt-in: remember hidden/visible columns in localStorage (overridden by explicit URL state) */
+  persistColumnVisibility?: boolean;
+  /**
+   * Opt-in: the View menu can pin ONE data column on the left and ONE on the right (TanStack column pinning). The
+   * selection checkbox stays first on the left and Actions last on the right. The choice is saved per user and table
+   * (`columnResizingTableId`) in localStorage. Default: first data column left, nothing on the right.
+   */
+  enableColumnPinning?: boolean;
+  /** With pinning on: keep the checkbox (and expand) column pinned left. Default `true`. */
+  pinSelectColumn?: boolean;
+  /** With pinning on: keep Actions pinned right. Default `true`. */
+  pinActionsColumn?: boolean;
+  /**
+   * With pinning on: the starting pins before the user picks any. A column id, or `null` for nothing.
+   * Default: first data column left, nothing on the right (the last data column when there is no Actions).
+   * @example { left: null, right: null } // start with no data column pinned
+   */
+  defaultPins?: { left?: string | null; right?: string | null };
+  /** Initial View choices when there is no saved or linked selection. */
+  defaultColumnVisibility?: Record<string, boolean>;
+  /** Opt-in: go back to page 1 when the search text or date range changes */
+  resetPageOnFilterChange?: boolean;
   /** Custom placeholder text for search input */
   searchPlaceholder?: string;
   /** Default sort column (should match column accessorKey) */
@@ -573,6 +622,13 @@ export interface ExportConfig<T = Record<string, unknown>> {
    * @example { createdAt: 'Order Date', vatAmount: 'VAT (₹)' }
    */
   columnMapping?: Partial<Record<KnownStringKeys<T>, string>>;
+  /**
+   * Export-only columns. Each is placed right after the first key in `after` that is exported.
+   * @example [{ key: 'gst', label: 'GST', after: ['amount', 'total'] }]
+   */
+  companionColumns?: readonly { key: string; label: string; after: readonly string[] }[];
+  /** Turn table rows into export rows (e.g. one booking into one row per stop). Receives the exported headers. */
+  expandRows?: (rows: T[], headers: readonly string[]) => Record<string, unknown>[];
   /** Column widths for Excel export (matched by index with headers) */
   columnWidths?: Array<{ wch: number }>;
   /**
@@ -639,6 +695,8 @@ export interface DataTableProps<T extends Record<string, unknown>> {
   idField?: keyof T;
   /** Row click handler */
   onRowClick?: (row: T, index: number) => void;
+  /** Optional class name for a leaf row. Group rows are never passed to this callback. */
+  getRowClassName?: (context: { row: T; index: number; rows: T[] }) => string | undefined;
   /**
    * Columns to hide from the table UI.
    * Data is still received from the API - just not displayed.

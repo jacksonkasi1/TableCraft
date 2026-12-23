@@ -261,3 +261,82 @@ input[type="week"] {
 .tc-group-chevron[data-expanded="false"] {
   transform: rotate(0deg);
 }
+
+/* ────────────────────────────────────────────────────────────────────────────
+   Theme (opt-in via `config.theme`) and pinned columns
+   ──────────────────────────────────────────────────────────────────────────── */
+
+[data-tc-header-theme] [data-slot="table-header"] th {
+  background-color: var(--tc-header-bg, transparent);
+  color: var(--tc-header-fg, inherit);
+}
+
+/* Sort buttons and checkboxes in the header follow the header text colour. */
+[data-tc-header-theme] [data-slot="table-header"] :is(button, [data-slot="checkbox"]) {
+  color: inherit;
+}
+
+/* Header buttons (sort menu) get a light tint of the header text colour, never the default white accent. */
+[data-tc-header-theme] [data-slot="table-header"] button:is(:hover, [data-state="open"]) {
+  background-color: var(--tc-header-hover, color-mix(in srgb, currentColor 18%, transparent));
+  color: inherit;
+}
+
+@media (hover: hover) {
+  [data-tc-row-hover] [data-slot="table-body"] > [data-slot="table-row"]:hover {
+    background-color: var(--tc-row-hover);
+  }
+}
+
+/* Pinned cells use position: sticky, so they need an opaque background. */
+[data-slot="table-row"] > [data-pinned] {
+  z-index: 1;
+  background-color: var(--tc-pinned-bg, var(--background, #fff));
+}
+
+[data-slot="table-header"] [data-slot="table-row"] > [data-pinned] {
+  z-index: 2;
+  background-color: var(--tc-header-bg, var(--tc-pinned-bg, var(--background, #fff)));
+}
+
+@media (hover: hover) {
+  [data-slot="table-body"] > [data-slot="table-row"]:hover > [data-pinned] {
+    background-color: var(--tc-row-hover, var(--muted, #f4f4f5));
+  }
+}
+
+/* A row coloured by getRowClassName: pinned cells take the row colour too. */
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned] {
+  background-color: inherit;
+}
+
+/* The row colour can be missing or translucent: paint it over an opaque base. */
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before,
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::before {
+  background-color: var(--tc-pinned-bg, var(--background, #fff));
+}
+
+[data-slot="table-body"] > [data-slot="table-row"][data-tc-row-class] > [data-pinned]::after {
+  background-color: inherit;
+}
+
+[data-slot="table-body"] > [data-slot="table-row"][data-state="selected"] > [data-pinned] {
+  background-color: var(--muted, #f4f4f5);
+}
+
+/* Soft shadow on the inner edge, so scrolling columns read as tucked under the pinned one. */
+[data-slot="table-row"] > [data-pin-edge="left"] {
+  box-shadow: 6px 0 6px -6px rgb(0 0 0 / 0.25);
+}
+
+[data-slot="table-row"] > [data-pin-edge="right"] {
+  box-shadow: -6px 0 6px -6px rgb(0 0 0 / 0.25);
+}

@@ -15,6 +15,29 @@ import {
   PopoverTrigger,
 } from "./components/popover";
 
+/**
+ * Inserts export-only companion columns into `headers` (in place), each right after its
+ * first exported anchor. Companions sharing an anchor keep their configured order.
+ * Returns the label of every inserted companion, keyed by column key.
+ */
+export function insertCompanionColumns(
+  headers: string[],
+  companions: readonly { key: string; label: string; after: readonly string[] }[],
+): Record<string, string> {
+  const labels: Record<string, string> = {};
+  const lastByAnchor = new Map<string, string>();
+  for (const column of companions) {
+    const anchor = column.after.find((id) => headers.includes(id));
+    if (anchor && !headers.includes(column.key)) {
+      const insertAfter = lastByAnchor.get(anchor) ?? anchor;
+      headers.splice(headers.indexOf(insertAfter) + 1, 0, column.key);
+      lastByAnchor.set(anchor, column.key);
+      labels[column.key] = column.label;
+    }
+  }
+  return labels;
+}
+
 interface DataTableExportProps<TData extends ExportableData> {
   table: Table<TData>;
   data: TData[];
@@ -62,6 +85,14 @@ export function DataTableExport<TData extends ExportableData>({
     // Start with all visible columns, remove any listed in removeHeaders
     const removeSet = new Set((exportConfig?.removeHeaders as string[]) ?? []);
     const exportHeaders = visibleColumnIds.filter((id) => !removeSet.has(id));
+    // Original positions, so `columnWidths` stays matched after companion columns are inserted.
+    const baseHeaders = [...exportHeaders];
+
+    // Export-only columns, each placed right after the first of its `after` keys that is exported.
+    const companionLabels = insertCompanionColumns(
+      exportHeaders,
+      exportConfig?.companionColumns ?? [],
+    );
 
     const defaultMapping = (() => {
       const mapping: Record<string, string> = {};
@@ -81,13 +112,14 @@ export function DataTableExport<TData extends ExportableData>({
 
     const exportColumnMapping: Record<string, string> = {
       ...defaultMapping,
+      ...companionLabels,
       ...(exportConfig?.columnMapping as Record<string, string> || {}),
     };
 
     const columnWidths = exportConfig?.columnWidths;
-    const exportColumnWidths = columnWidths
-      ? exportHeaders.map((_, i) => columnWidths[i] || { wch: 15 })
-      : exportHeaders.map(() => ({ wch: 15 }));
+    const exportColumnWidths = exportHeaders.map(
+      (id) => columnWidths?.[baseHeaders.indexOf(id)] || { wch: 15 }
+    );
 
     return { exportHeaders, exportColumnMapping, exportColumnWidths };
   };
@@ -116,6 +148,8 @@ export function DataTableExport<TData extends ExportableData>({
 
       const { exportHeaders, exportColumnMapping, exportColumnWidths } =
         getExportMeta();
+      const rowsToExport = (exportConfig?.expandRows?.(exportRows, exportHeaders) ??
+        exportRows) as TData[];
       const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
       const filename = `${entityName}-export-${timestamp}`;
       const transformFunction = createTimezoneExportTransform(
@@ -127,7 +161,7 @@ export function DataTableExport<TData extends ExportableData>({
       let success = false;
       if (type === "csv") {
         success = exportToCSV(
-          exportRows,
+          rowsToExport,
           filename,
           exportHeaders,
           exportColumnMapping,
@@ -135,7 +169,7 @@ export function DataTableExport<TData extends ExportableData>({
         );
       } else {
         success = await exportToExcel(
-          exportRows,
+          rowsToExport,
           filename,
           exportColumnMapping,
           exportColumnWidths,
@@ -146,7 +180,7 @@ export function DataTableExport<TData extends ExportableData>({
 
       if (success) {
         toast.success(
-          `Exported ${exportRows.length} ${entityName} to ${type.toUpperCase()}`,
+          `Exported ${rowsToExport.length} ${entityName} to ${type.toUpperCase()}`,
           { id: "export-toast" }
         );
       }

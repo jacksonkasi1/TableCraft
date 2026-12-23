@@ -72,6 +72,8 @@ export interface TableCraftAdapterOptions<TFilters = never> {
     | (() => Record<string, string> | Promise<Record<string, string>>);
   /** Custom fetch function. Defaults to global fetch. */
   fetch?: typeof fetch;
+  /** Fixed query parameters sent with every table and metadata request (e.g. `{ companyId: "123" }`). */
+  queryParams?: Record<string, string>;
   /** Axios instance (or any compatible object). If provided, takes precedence over fetch. */
   axios?: unknown;
   /**
@@ -151,8 +153,18 @@ export function createTableCraftAdapter<T = Record<string, unknown>, TFilters = 
     return options.headers;
   }
 
+  function applyQueryParams(url: string): string {
+    if (!options.queryParams) return url;
+    const requestUrl = new URL(url, globalThis.location?.origin ?? "http://localhost");
+    for (const [key, value] of Object.entries(options.queryParams)) {
+      requestUrl.searchParams.set(key, value);
+    }
+    return requestUrl.toString();
+  }
+
   async function request<R>(url: string, signal?: AbortSignal): Promise<R> {
     const headers = await resolveHeaders();
+    url = applyQueryParams(url);
     const response = await customFetch(url, {
       method: "GET",
       headers: {
@@ -365,7 +377,7 @@ export function createTableCraftAdapter<T = Record<string, unknown>, TFilters = 
       url.searchParams.set("export", format);
 
       const headers = await resolveHeaders();
-      const response = await customFetch(url.toString(), {
+      const response = await customFetch(applyQueryParams(url.toString()), {
         method: "GET",
         headers: { ...headers },
       });

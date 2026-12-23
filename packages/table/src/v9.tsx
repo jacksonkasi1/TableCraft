@@ -34,8 +34,29 @@ function useV9Table<T extends Record<string, unknown>>(options: TableOptions<T>)
   // TableCraft supplies the options and uses the v8-shaped methods implemented
   // by TanStack's legacy adapter. Keep the incompatible upstream types here.
   const legacyOptions = options as unknown as LegacyTableOptions<T>;
+  // TanStack v9 names the pinning sides start/end; TableCraft keeps left/right.
+  const pinning = options.state?.columnPinning;
+  const v9State = pinning
+    ? { ...legacyOptions.state, columnPinning: { start: pinning.left ?? [], end: pinning.right ?? [] } }
+    : legacyOptions.state;
+  const onColumnPinningChange = options.onColumnPinningChange;
+  type V9Pinning = { start?: string[]; end?: string[] };
+  const toV8 = (value: V9Pinning) => ({ left: value.start ?? [], right: value.end ?? [] });
+  const toV9 = (value: { left?: string[]; right?: string[] } | undefined): V9Pinning => ({
+    start: value?.left ?? [],
+    end: value?.right ?? [],
+  });
   const table = useLegacyTable<T>({
     ...legacyOptions,
+    state: v9State as LegacyTableOptions<T>["state"],
+    ...(onColumnPinningChange
+      ? {
+          onColumnPinningChange: ((updater: V9Pinning | ((old: V9Pinning) => V9Pinning)) =>
+            onColumnPinningChange((old) =>
+              toV8(typeof updater === "function" ? updater(toV9(old)) : updater)
+            )) as unknown as LegacyTableOptions<T>["onColumnPinningChange"],
+        }
+      : {}),
     getFilteredRowModel: getFilteredRowModel<T>(),
     getSortedRowModel: getSortedRowModel<T>(),
     getPaginationRowModel: getPaginationRowModel<T>(),

@@ -65,5 +65,9 @@ export function useAutoColumns<T extends Record<string, unknown>>(
     return [];
   }, [manualColumns, metadata, customRenderers]);
 
-  return { columns, metadata, isLoadingMeta };
+  return {
+    columns,
+    metadata,
+    isLoadingMeta: !manualColumns?.length && Boolean(adapter.meta) && isLoadingMeta,
+  };
 }

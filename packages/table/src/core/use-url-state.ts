@@ -58,9 +58,11 @@ export function useUrlState<T>(
     serialize?: (value: T) => string;
     deserialize?: (value: string) => T;
     enabled?: boolean;
+    immediate?: boolean;
   } = {}
 ) {
   const enabled = options.enabled ?? true;
+  const immediate = options.immediate ?? false;
 
   const [searchParams, setSearchParams] = useState<URLSearchParams>(() => {
     return enabled ? getCurrentSearchParams() : new URLSearchParams();
@@ -141,7 +143,12 @@ export function useUrlState<T>(
     if (paramValue === null) return defaultValue;
 
     if (key === "search" && typeof defaultValue === "string") {
-      return decodeURIComponent(paramValue) as unknown as T;
+      try {
+        return decodeURIComponent(paramValue) as unknown as T;
+      } catch {
+        // Direct links may contain a literal percent sign after URL parsing.
+        return paramValue as unknown as T;
+      }
     }
 
     return deserialize(paramValue);
@@ -220,6 +227,15 @@ export function useUrlState<T>(
       }
 
       lastSetValue.current = resolvedValue;
+      // A column toggle belongs to the current page, even if navigation starts immediately.
+      if (immediate) {
+        const params = getCurrentSearchParams();
+        if (areEqual(resolvedValue, defaultValue)) params.delete(key);
+        else params.set(key, serialize(resolvedValue));
+        setValue(resolvedValue);
+        return updateUrlNow(params);
+      }
+
 
       batchState.pendingUpdates.set(key, {
         value: resolvedValue,
@@ -326,7 +342,7 @@ export function useUrlState<T>(
         batchTimeoutId = setTimeout(processBatch, BATCH_TIMEOUT);
       });
     },
-    [enabled, searchParams, key, serialize, value, defaultValue, updateUrlNow, areEqual]
+    [enabled, immediate, searchParams, key, serialize, value, defaultValue, updateUrlNow, areEqual]
   );
 
   return [value, updateValue] as const;

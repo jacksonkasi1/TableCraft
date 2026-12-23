@@ -14,6 +14,7 @@ import {
 	exportData,
 	exportToCSV,
 } from "../src/utils/export-utils";
+import { insertCompanionColumns } from "../src/export";
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
@@ -521,5 +522,26 @@ describe("exportData — excel fallback", () => {
 		await expect(
 			exportDataMocked("excel", async () => [{ id: 1 }]),
 		).resolves.toBe(false);
+	});
+});
+
+describe("insertCompanionColumns", () => {
+	it("keeps companions that share an anchor in their configured order", () => {
+		const headers = ["id", "amount", "name"];
+		const labels = insertCompanionColumns(headers, [
+			{ key: "gst", label: "GST", after: ["amount"] },
+			{ key: "cess", label: "Cess", after: ["amount"] },
+		]);
+		expect(headers).toEqual(["id", "amount", "gst", "cess", "name"]);
+		expect(labels).toEqual({ gst: "GST", cess: "Cess" });
+	});
+
+	it("skips companions whose anchor is not exported", () => {
+		const headers = ["id"];
+		const labels = insertCompanionColumns(headers, [
+			{ key: "gst", label: "GST", after: ["amount"] },
+		]);
+		expect(headers).toEqual(["id"]);
+		expect(labels).toEqual({});
 	});
 });

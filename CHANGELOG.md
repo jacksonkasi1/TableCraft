@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- `@tablecraft/table`: opt-in column pinning from the View menu (`enableColumnPinning`): one data column left, one
+  right, the checkbox first and Actions last, saved per table. Works with TanStack Table v8 and v9.
+  `pinSelectColumn`, `pinActionsColumn` and `defaultPins` control what is pinned by default.
+- `@tablecraft/table`: `config.theme` for header, row hover and pinned cell colours (CSS variables in `styles.css`).
+- `@tablecraft/table`: `persistColumnVisibility`, `defaultColumnVisibility`, `resetPageOnFilterChange`,
+  `settingsContent`, `getRowClassName`, and **Reset Table Layout** / **Reset Column Widths** in the settings popover.
+- `@tablecraft/table`: export `companionColumns` and `expandRows`.
+- `@tablecraft/table`: `queryParams` on `createTableCraftAdapter`.
+
+### Fixed
+
+- `@tablecraft/table`: Actions stays the last column after drag, reset, and newly added columns; stale column ids are
+  dropped from the saved order.
+- `@tablecraft/table`: Reset Column Widths restores the configured widths and is not overwritten by the debounced save;
+  invalid saved widths are ignored and widths reload when `tableId` changes.
+- `@tablecraft/table`: column toggles update the URL right away, and a literal `%` in a link no longer breaks the table.
+- `@tablecraft/table`: search text is sent as typed (only trimmed); the request adapter encodes it once.
+- `@tablecraft/table`: the toolbar wraps on narrow screens.
+- `@tablecraft/table`: `adapter.export()` sends the adapter's `queryParams`.
+- `@tablecraft/table`: saved column visibility reloads when `columnResizingTableId` changes without a remount.
+- `@tablecraft/table`: `accessorFn` columns without an `id` can be pinned and keep their saved order.
+
 ## [0.2.28] - 2026-10-22
 
 Also releases `@tablecraft/adapter-sveltekit` 0.3.0.

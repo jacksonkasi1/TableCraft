@@ -245,3 +245,58 @@ describe('createTableCraftAdapter with axios', () => {
     );
   });
 });
+
+describe('createTableCraftAdapter queryParams', () => {
+  it('adds fixed query params to table and metadata requests', async () => {
+    const urls: string[] = [];
+    const mockFetch = vi.fn().mockImplementation((url: string) => {
+      urls.push(url);
+      const body = url.includes('/_meta')
+        ? { name: 'users', columns: [], capabilities: {}, filters: [] }
+        : { data: [], meta: { total: 0, page: 1, pageSize: 10, totalPages: 0 } };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    });
+
+    const adapter = createTableCraftAdapter({
+      baseUrl: 'https://api.example.com/data',
+      table: 'users',
+      fetch: mockFetch as unknown as typeof fetch,
+      queryParams: { companyId: '123' },
+    });
+
+    await adapter.query({ page: 1, pageSize: 10, search: '', sort: '', sortOrder: 'asc', filters: {}, dateRange: { from: '', to: '' } });
+    await adapter.meta!();
+
+    expect(urls).toHaveLength(2);
+    for (const url of urls) {
+      expect(new URL(url).searchParams.get('companyId')).toBe('123');
+    }
+  });
+
+  it('sends fixed query params on export requests', async () => {
+    const urls: string[] = [];
+    const mockFetch = vi.fn().mockImplementation((url: string) => {
+      urls.push(url);
+      const response = url.includes('/_meta')
+        ? new Response(
+            JSON.stringify({ name: 'users', columns: [], capabilities: {}, filters: [] }),
+            { status: 200 },
+          )
+        : new Response('id,name\n1,Alice', { status: 200 });
+      return Promise.resolve(response);
+    });
+
+    const adapter = createTableCraftAdapter({
+      baseUrl: 'https://api.example.com/data',
+      table: 'users',
+      fetch: mockFetch as unknown as typeof fetch,
+      queryParams: { companyId: '123' },
+    });
+
+    await adapter.export!('csv', { page: 1, pageSize: 10 });
+
+    const exportUrl = urls.find((url) => url.includes('export=csv'));
+    expect(exportUrl).toBeDefined();
+    expect(new URL(exportUrl!).searchParams.get('companyId')).toBe('123');
+  });
+});
