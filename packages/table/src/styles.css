@@ -340,3 +340,23 @@ input[type="week"] {
 [data-slot="table-row"] > [data-pin-edge="right"] {
   box-shadow: -6px 0 6px -6px rgb(0 0 0 / 0.25);
 }
+
+/* ────────────────────────────────────────────────────────────────────────────
+   Virtualized tables (opt-in via `config.virtualization`)
+   ──────────────────────────────────────────────────────────────────────────── */
+
+/* Widths come from the columns, not from the rows drawn, so columns never jump while scrolling. */
+[data-tc-virtualized] > [data-slot="table-container"] > [data-slot="table"] {
+  table-layout: fixed;
+  width: max-content;
+  min-width: 100%;
+}
+
+/* Collapsed borders do not follow a sticky header, so its bottom line is a shadow. */
+[data-tc-virtualized] > [data-slot="table-container"] > [data-slot="table"] > thead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background-color: var(--tc-pinned-bg, var(--background, #fff));
+  box-shadow: 0 1px 0 var(--border, #e4e4e7);
+}

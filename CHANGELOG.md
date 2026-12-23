@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `settingsContent`, `getRowClassName`, and **Reset Table Layout** / **Reset Column Widths** in the settings popover.
 - `@tablecraft/table`: export `companionColumns` and `expandRows`.
 - `@tablecraft/table`: `queryParams` on `createTableCraftAdapter`.
+- `@tablecraft/table`: `config.virtualization` draws only the rows on screen, with a sticky header, for pages of 500+
+  rows.
 
 ### Fixed
 

@@ -22,7 +22,7 @@ import {
   getGroupedRowModel,
   useReactTable,
 } from "@tanstack/react-table-v8";
-import React, { Fragment, useEffect, useCallback, useMemo, useRef, useState } from "react";
+import React, { useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { AlertCircle } from "lucide-react";
 import { Checkbox } from "./components/checkbox";
 import { ExpandIcon, GroupRowChevron, GroupRowBadge } from "./expand-icon";
@@ -36,6 +36,7 @@ import { useAutoColumns } from "./auto/use-auto-columns";
 import { DataTablePagination } from "./pagination";
 import { DataTableToolbar } from "./toolbar";
 import { DataTableResizer } from "./resizer";
+import { BodyRows, resolveVirtualization, skeletonRowCount } from "./virtual-rows";
 import {
   applyPinningChange,
   getPinnedCellProps,
@@ -804,6 +805,12 @@ export function DataTableView<T extends Record<string, unknown>>({
   // ─── Table container ref ───
   const tableContainerRef = useRef<HTMLDivElement>(null);
 
+  // ─── Virtualization (opt-in) ───
+  const virtualization = resolveVirtualization(tableConfig.virtualization);
+  const isVirtualized = virtualization !== null;
+  // A new page, sort, search or date range starts at the top.
+  const scrollKey = JSON.stringify([page, pageSize, search, sortBy, sortOrder, dateRange]);
+
   // ─── Table instance ref (for keyboard navigation) ───
   const tableRef = useRef<ReturnType<typeof useReactTable<T>> | null>(null);
 
@@ -1423,7 +1430,8 @@ export function DataTableView<T extends Record<string, unknown>>({
     pageSizeOptionsProp ??
     tableConfig.pageSizeOptions ?? [10, 20, 30, 40, 50];
 
-  const resizePlaceholderColumnCount = tableConfig.enableColumnResizing ? 1 : 0;
+  // Virtualized tables have fixed column widths too, so they need the same filler column.
+  const resizePlaceholderColumnCount = tableConfig.enableColumnResizing || isVirtualized ? 1 : 0;
 
   const getVisibleColumnCount = (columnCount: number) =>
     columnCount + resizePlaceholderColumnCount;
@@ -1442,6 +1450,9 @@ export function DataTableView<T extends Record<string, unknown>>({
   const totalVisibleColumns = getVisibleColumnCount(
     table.getVisibleLeafColumns().length
   );
+
+  const bodyRows = table.getRowModel().rows;
+  const headerRowCount = table.getHeaderGroups().length;
 
   return (
     <div className={cn("space-y-4", className)}>
@@ -1477,10 +1488,12 @@ export function DataTableView<T extends Record<string, unknown>>({
       <div
         ref={tableContainerRef}
         className={cn(
-          "overflow-y-auto",
+          // One box scrolls both ways when virtualized, so header and pinned columns both stick.
+          isVirtualized ? "overflow-auto" : "overflow-y-auto",
           !tableConfig.removeOuterBorder && "rounded-md border"
         )}
-        style={themeVars}
+        style={virtualization ? { ...themeVars, maxHeight: virtualization.height } : themeVars}
+        data-tc-virtualized={isVirtualized ? "" : undefined}
         data-tc-header-theme={tableConfig.theme?.headerBackground || tableConfig.theme?.headerForeground ? "" : undefined}
         data-tc-row-hover={tableConfig.theme?.rowHoverBackground ? "" : undefined}
         aria-label="Data table"
@@ -1488,10 +1501,16 @@ export function DataTableView<T extends Record<string, unknown>>({
           tableConfig.enableKeyboardNavigation ? handleKeyDown : undefined
         }
       >
-        <div data-slot="table-container" className="relative w-full overflow-x-auto">
+        <div
+          data-slot="table-container"
+          className={cn("relative w-full", !isVirtualized && "overflow-x-auto")}
+        >
           <table
             data-slot="table"
             aria-busy={isTableLoading}
+            aria-rowcount={
+              isVirtualized && !isTableLoading ? headerRowCount + bodyRows.length : undefined
+            }
             className={cn(
               "w-full caption-bottom text-sm",
               tableConfig.enableColumnResizing && "resizable-table"
@@ -1545,7 +1564,7 @@ export function DataTableView<T extends Record<string, unknown>>({
 
             <tbody data-slot="table-body" className="[&>tr:last-child]:border-0">
               {isTableLoading ? (
-                Array.from({ length: pageSize }).map((_, i) => (
+                Array.from({ length: skeletonRowCount(pageSize, virtualization) }).map((_, i) => (
                   <tr
                     key={`loading-${i}`}
                     data-slot="table-row"
@@ -1578,8 +1597,28 @@ export function DataTableView<T extends Record<string, unknown>>({
                     {renderResizePlaceholderCell("td")}
                   </tr>
                 ))
-              ) : table.getRowModel().rows?.length ? (
-                table.getRowModel().rows.map((row, rowIndex) => {
+              ) : bodyRows.length ? (
+                <BodyRows
+                  rows={bodyRows}
+                  virtualization={virtualization}
+                  scrollRef={tableContainerRef}
+                  scrollKey={scrollKey}
+                  columnCount={totalVisibleColumns}
+                  headerRowCount={headerRowCount}
+                  hasDetail={(row) =>
+                    Boolean(renderSubRow) && !row.getIsGrouped() && row.getIsExpanded()}
+                  // Master-detail sub-row, only for non-group leaf rows
+                  renderDetail={(row, rowProps) => (
+                    <tr {...rowProps} className="bg-muted/30 hover:bg-muted/30 border-b">
+                      <td
+                        colSpan={getVisibleColumnCount(row.getVisibleCells().length)}
+                        className="p-0"
+                      >
+                        {renderSubRow?.({ row: row.original, table: tableContextRef.current })}
+                      </td>
+                    </tr>
+                  )}
+                  renderRow={(row, rowIndex, rowProps) => {
                   const isGroupRow = row.getIsGrouped();
                   const visibleCells = row.getVisibleCells();
 
@@ -1602,8 +1641,8 @@ export function DataTableView<T extends Record<string, unknown>>({
                     ? undefined
                     : getRowClassName?.({ row: row.original, index: rowIndex, rows: data });
                   return (
-                    <Fragment key={isGroupRow ? `group-row-${row.id}` : row.id}>
                       <tr
+                        {...rowProps}
                         id={`row-${rowIndex}`}
                         data-slot="table-row"
                         data-tc-row-class={customRowClass ? "" : undefined}
@@ -1819,21 +1858,9 @@ export function DataTableView<T extends Record<string, unknown>>({
                         })}
                         {renderResizePlaceholderCell("td")}
                       </tr>
-
-                      {/* Master-Detail sub-row (existing feature) — only for non-group leaf rows */}
-                      {!isGroupRow && row.getIsExpanded() && renderSubRow && (
-                        <tr key={`expanded-${row.id}`} className="bg-muted/30 hover:bg-muted/30 border-b">
-                          <td
-                            colSpan={getVisibleColumnCount(row.getVisibleCells().length)}
-                            className="p-0"
-                          >
-                            {renderSubRow({ row: row.original, table: tableContextRef.current })}
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
                   );
-                })
+                  }}
+                />
               ) : (
                 <tr data-slot="table-row">
                   <td

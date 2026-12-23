@@ -52,6 +52,7 @@
     "@radix-ui/react-slot": "^1.1.0",
     "@tablecraft/client": "workspace:*",
     "@tanstack/react-table-v8": "npm:@tanstack/react-table@^8.21.3",
+    "@tanstack/react-virtual": "^3.15.4",
     "class-variance-authority": ">=0.7.0",
     "clsx": ">=2.0.0",
     "cmdk": "^1.1.1",

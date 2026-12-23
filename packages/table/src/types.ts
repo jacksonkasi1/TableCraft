@@ -264,6 +264,13 @@ export interface TableConfig {
   defaultPageSize?: number;
   /** Page size options for the selector */
   pageSizeOptions?: number[];
+  /**
+   * Opt-in: draw only the rows on screen, so large pages (500, 1000, ...) stay smooth. The table
+   * gets its own scroll area with a sticky header. `true` uses the defaults.
+   * Raise `pageSizeOptions` and the backend's page size limit to match.
+   * @example { height: "70vh", estimateRowHeight: 41, overscan: 10 }
+   */
+  virtualization?: boolean | VirtualizationConfig;
   /** Allow exporting new columns created by transform function */
   allowExportNewColumns: boolean;
   /**
@@ -279,6 +286,18 @@ export interface TableConfig {
    * @default false
    */
   keepPreviousData?: boolean;
+}
+
+/** Options for `TableConfig.virtualization`. */
+export interface VirtualizationConfig {
+  /** Turn it off without removing the other options. Default `true`. */
+  enabled?: boolean;
+  /** Tallest the scroll area can get: pixels or any CSS length. Default `600`. */
+  height?: number | string;
+  /** Expected row height in pixels; real heights are measured once drawn. Default `41`. */
+  estimateRowHeight?: number;
+  /** Extra rows drawn above and below the visible ones. Default `10`. */
+  overscan?: number;
 }
 
 export type StartToolbarPlacement = 'before-search' | 'after-search' | 'after-date';

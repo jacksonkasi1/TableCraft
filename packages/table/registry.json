@@ -21,6 +21,7 @@
         "@radix-ui/react-popover",
         "@radix-ui/react-separator",
         "@radix-ui/react-slot",
+        "@tanstack/react-virtual",
         "class-variance-authority",
         "clsx",
         "cmdk",
@@ -37,6 +38,10 @@
       "files": [
         {
           "path": "src/data-table.tsx",
+          "type": "registry:component"
+        },
+        {
+          "path": "src/virtual-rows.tsx",
           "type": "registry:component"
         },
         {

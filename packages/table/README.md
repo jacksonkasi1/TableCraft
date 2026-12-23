@@ -237,6 +237,27 @@ Everything below is off by default. Turn on only what you need.
 The settings popover has **Reset Column Order**, **Reset Column Widths** and **Reset Table Layout** (order, hidden
 columns and widths together).
 
+### Large pages (virtualization)
+
+Draw only the rows on screen, so pages of 500 or 1,000 rows stay smooth:
+
+```tsx
+<DataTable
+  adapter={adapter}
+  config={{
+    virtualization: true,               // or { height: "70vh", estimateRowHeight: 41, overscan: 10 }
+    pageSizeOptions: [50, 100, 500, 1000],
+  }}
+/>
+```
+
+- The table gets its own scroll area (`height`, default 600px) with a sticky header. Selection, select all and export
+  still cover every row on the page.
+- The whole page is still fetched in one request. The TableCraft engine returns at most 100 rows unless you raise
+  `maxPageSize` in the table's pagination config.
+- Rows leave the DOM when scrolled away, so keep edit state outside the cell. The browser's own find (Ctrl/Cmd+F) only
+  sees the rows drawn.
+
 `createTableCraftAdapter({ ..., queryParams: { companyId: "123" } })` sends fixed query params with every table and
 metadata request.
 
