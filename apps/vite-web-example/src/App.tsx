@@ -9,6 +9,7 @@ import { DashboardPage } from "@/pages/dashboard-page";
 import { OrdersRestPage } from "@/pages/orders-rest-page";
 import { OrdersSubRowPage } from "@/pages/orders-subrow-page";
 import { EmployeesStaticPage } from "@/pages/employees-static-page";
+import { VirtualizedPage } from "@/pages/virtualized-page";
 import { ToolbarPlacementPage } from "@/pages/toolbar-placement-page";
 import { ToolbarStartPage } from "@/pages/toolbar-start-page";
 import { RowGroupingLayout } from "@/pages/row-grouping/layout";
@@ -79,6 +80,7 @@ const navGroups = [
     icon: Database,
     items: [
       { to: "/employees", label: "Employees (Static)", icon: Database },
+      { to: "/virtualized", label: "Virtualized", icon: Database },
       { to: "/users", label: "Users", icon: Users },
       { to: "/row-grouping/basic", label: "Row Grouping", icon: Database },
     ],
@@ -198,6 +200,7 @@ function App() {
             <Route path="/orders-complex" element={<Orders3Page />} />
             <Route path="/orders-rest" element={<OrdersRestPage />} />
             <Route path="/employees" element={<EmployeesStaticPage />} />
+            <Route path="/virtualized" element={<VirtualizedPage />} />
             <Route path="/users" element={<UsersPage />} />
             <Route path="/orders-subrow" element={<OrdersSubRowPage />} />
             <Route path="/row-grouping" element={<RowGroupingLayout />}>

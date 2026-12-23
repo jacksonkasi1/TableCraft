@@ -237,7 +237,7 @@ export interface TableConfig {
   /**
    * Opt-in: the View menu can pin ONE data column on the left and ONE on the right (TanStack column pinning). The
    * selection checkbox stays first on the left and Actions last on the right. The choice is saved per user and table
-   * (`columnResizingTableId`) in localStorage. Default: first data column left, nothing on the right.
+   * (`columnResizingTableId`) in localStorage. See `defaultPins` for what is pinned at first.
    */
   enableColumnPinning?: boolean;
   /** With pinning on: keep the checkbox (and expand) column pinned left. Default `true`. */
@@ -264,6 +264,13 @@ export interface TableConfig {
   defaultPageSize?: number;
   /** Page size options for the selector */
   pageSizeOptions?: number[];
+  /**
+   * Opt-in: draw only the rows on screen, so large pages (500, 1000, ...) stay smooth. The table
+   * gets its own scroll area with a sticky header. `true` uses the defaults.
+   * Raise `pageSizeOptions` and the backend's page size limit to match.
+   * @example { height: "70vh", estimateRowHeight: 41, overscan: 10 }
+   */
+  virtualization?: boolean | VirtualizationConfig;
   /** Allow exporting new columns created by transform function */
   allowExportNewColumns: boolean;
   /**
@@ -279,6 +286,23 @@ export interface TableConfig {
    * @default false
    */
   keepPreviousData?: boolean;
+}
+
+/** Options for `TableConfig.virtualization`. */
+export interface VirtualizationConfig {
+  /** Turn it off without removing the other options. Default `true`. */
+  enabled?: boolean;
+  /** Tallest the scroll area can get: pixels or any CSS length. Default `600`. */
+  height?: number | string;
+  /** Expected row height in pixels; real heights are measured once drawn. Default `41`. */
+  estimateRowHeight?: number;
+  /** Extra rows drawn above and below the visible ones. Default `10`. */
+  overscan?: number;
+  /**
+   * Show the first 100 rows of a larger page at once and load the rest in the background, within
+   * the backend's page size limit. Not used with `rowGrouping` or `getSubRows`. Default `true`.
+   */
+  progressiveLoading?: boolean;
 }
 
 export type StartToolbarPlacement = 'before-search' | 'after-search' | 'after-date';

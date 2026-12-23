@@ -83,6 +83,7 @@ export { hiddenColumns, defaultColumnOrder } from "./types";
 export type {
   TableConfig,
   TableTheme,
+  VirtualizationConfig,
   QueryParams,
   QueryResult,
   DataAdapter,

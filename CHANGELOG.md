@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.2.29] - 2026-12-24
+
 ### Added
 
 - `@tablecraft/table`: opt-in column pinning from the View menu (`enableColumnPinning`): one data column left, one
@@ -17,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `settingsContent`, `getRowClassName`, and **Reset Table Layout** / **Reset Column Widths** in the settings popover.
 - `@tablecraft/table`: export `companionColumns` and `expandRows`.
 - `@tablecraft/table`: `queryParams` on `createTableCraftAdapter`.
+- `@tablecraft/table`: `config.virtualization` draws only the rows on screen, with a sticky header, for pages of 500+
+  rows. The first 100 rows show at once and the rest load in the background, within the backend's page size limit
+  (`progressiveLoading: false` turns this off).
 
 ### Fixed
 
@@ -30,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `@tablecraft/table`: `adapter.export()` sends the adapter's `queryParams`.
 - `@tablecraft/table`: saved column visibility reloads when `columnResizingTableId` changes without a remount.
 - `@tablecraft/table`: `accessorFn` columns without an `id` can be pinned and keep their saved order.
+- `@tablecraft/table`: adapter `queryParams` keep a relative URL relative, so an axios `baseURL` still applies.
+- `@tablecraft/table`: fetching selected rows by id uses short URLs and at most 4 requests at a time.
+- `@tablecraft/table`: an export with no rows after `expandRows`, or one that fails, says so instead of leaving
+  "Preparing export..." on screen; `removeHeaders` also applies to `companionColumns`.
+- `@tablecraft/table`: Reset Column Widths restores columns with a dotted `accessorKey`.
 
 ## [0.2.28] - 2026-10-22
 

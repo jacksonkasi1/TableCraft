@@ -124,6 +124,19 @@ For full guides, API reference, and examples:
 
 ---
 
+## 👥 Contributors
+
+Thank you to everyone who has helped build TableCraft. A bigger circle means more changes.
+
+<p align="center">
+  <a href="https://github.com/jacksonkasi1" title="Jackson Kasi"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/109948871&amp;w=240&amp;h=240&amp;fit=cover&amp;mask=circle&amp;output=png" width="120" height="120" alt="Jackson Kasi" /></a>
+  <a href="https://github.com/ExploreInsight" title="Chirag Chandel"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/151746267&amp;w=176&amp;h=176&amp;fit=cover&amp;mask=circle&amp;output=png" width="88" height="88" alt="Chirag Chandel" /></a>
+  <a href="https://github.com/nikosgram" title="Nikolaos Grammatikos"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/3318873&amp;w=120&amp;h=120&amp;fit=cover&amp;mask=circle&amp;output=png" width="60" height="60" alt="Nikolaos Grammatikos" /></a>
+  <a href="https://github.com/chiragpeacockindia" title="Chirag"><img src="https://wsrv.nl/?url=avatars.githubusercontent.com/u/247091466&amp;w=96&amp;h=96&amp;fit=cover&amp;mask=circle&amp;output=png" width="48" height="48" alt="Chirag" /></a>
+</p>
+
+---
+
 ## 📄 License
 
 MIT

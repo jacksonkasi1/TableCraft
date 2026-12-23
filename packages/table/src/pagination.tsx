@@ -72,7 +72,7 @@ export function DataTablePagination<TData>({
               });
             }}
           >
-            <SelectTrigger className={cn(selectSize, "w-[70px]")}>
+            <SelectTrigger className={cn(selectSize, "w-auto min-w-[70px] gap-1")}>
               <SelectValue placeholder={table.getState().pagination.pageSize} />
             </SelectTrigger>
             <SelectContent side="top">

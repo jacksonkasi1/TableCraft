@@ -79,6 +79,10 @@ function PinMenu({
           className="flex shrink-0 items-center gap-1 rounded-md p-1 text-muted-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           // Keep the click on the pin from toggling the column's visibility
           onClick={(e) => e.stopPropagation()}
+          // Keep Enter for this button: cmdk would toggle the highlighted column instead
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.stopPropagation();
+          }}
         >
           <Pin className={cn("h-4 w-4", pinned && "fill-current text-primary")} />
           {pinned ? (
@@ -91,7 +95,14 @@ function PinMenu({
           ) : null}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-32 p-1" onClick={(e) => e.stopPropagation()}>
+      <PopoverContent
+        align="end"
+        className="w-32 p-1"
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.stopPropagation();
+        }}
+      >
         {rightOnly ? null : (
           <button type="button" className={optionClass} onClick={() => choose("left")}>
             Pin left

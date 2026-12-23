@@ -34,7 +34,8 @@ export function extractDefaultColumnSizes<TData>(
     if (hasIdAndSize(column)) {
       defaultSizing[column.id] = column.size;
     } else if (hasAccessorKeyAndSize(column)) {
-      defaultSizing[column.accessorKey] = column.size;
+      // TanStack turns the dots of an accessor key into underscores for the column id.
+      defaultSizing[column.accessorKey.replace(/\./g, "_")] = column.size;
     }
   });
 
